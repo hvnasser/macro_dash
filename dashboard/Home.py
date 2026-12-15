@@ -1,25 +1,42 @@
-"""Main entry point for the Macro Dashboard."""
+"""Main entry point for the Macro Dashboard — defines the sidebar navigation."""
 
 import streamlit as st
 
-st.set_page_config(
-    page_title="Macro Dashboard",
-    page_icon="📊",
-    layout="wide",
-)
+st.set_page_config(page_title="Macro Dashboard", page_icon="📊", layout="wide")
 
-st.title("Macro Dashboard")
-st.markdown(
-    """
-Welcome to the Macro Dashboard. Use the sidebar to navigate between sections.
 
-### Sections
+def home():
+    st.title("Macro Dashboard")
+    st.markdown(
+        """
+**DI**
+- **DI Curve** — Brazilian interbank yield curve (B3 DI1 futures)
+- **COPOM Pricing** — SELIC path implied by the DI curve, meeting by meeting
 
-**Economic Analysis**
-- 🏦 DI Curve — Brazilian interbank yield curve (B3 DI futures)
-- *(more coming)*
+**Dados Brasil**
+- **Crédito** — BCB monthly credit statistics
+- **IPCA** — breakdowns, cores, MoM SA / MM3M SAAR / YoY
+- **IBC-Br** — BCB economic activity index, total and sectors
 
-**Market Analysis**
-- *(coming soon)*
+**Dados**
+- **Update Data** — download and recalculate everything stored in Supabase
 """
-)
+    )
+
+
+nav = st.navigation({
+    "": [st.Page(home, title="Home", icon="🏠", default=True)],
+    "DI": [
+        st.Page("views/di_curve_page.py", title="DI Curve", icon="📈"),
+        st.Page("views/copom_pricing_page.py", title="COPOM Pricing", icon="🏦"),
+    ],
+    "Dados Brasil": [
+        st.Page("views/credit_page.py", title="Crédito", icon="💳"),
+        st.Page("views/ipca_page.py", title="IPCA", icon="🛒"),
+        st.Page("views/ibc_br_page.py", title="IBC-Br", icon="🏭"),
+    ],
+    "Dados": [
+        st.Page("views/update_data_page.py", title="Update Data", icon="🔄"),
+    ],
+})
+nav.run()
