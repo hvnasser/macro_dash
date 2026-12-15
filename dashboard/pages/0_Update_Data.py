@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from data_pipeline.bcb_meetings import populate_meetings
 from data_pipeline.credit import CREDIT_SERIES, update_credit_data
+from data_pipeline.ibcbr import update_ibcbr_data
 from data_pipeline.ipca import ITEMS as IPCA_ITEMS
 from data_pipeline.ipca import update_ipca_data
 from data_pipeline.di_curve import (
@@ -237,6 +238,29 @@ if st.button("📈 Download / refresh IPCA data", type="primary"):
     errors = result[result["error"] != ""]
     latest = result["last_month"].dropna().max()
     msg = f"{int(result['rows_added'].sum()):,} new raw values · metrics recalculated · latest month: {latest}"
+    (st.success if errors.empty else st.warning)(msg + ("" if errors.empty else f" · {len(errors)} series failed"))
+    with st.expander("Details per series", expanded=not errors.empty):
+        st.dataframe(result, hide_index=True, width="stretch")
+
+st.divider()
+
+# ---------------------------------------------------------------------------
+# Section 6 — IBC-Br (BCB SGS, monthly)
+# ---------------------------------------------------------------------------
+st.subheader("⑥ IBC-Br — BCB monthly  (`bcb_series`)")
+st.caption(
+    "Downloads the IBC-Br total and sectors (agro, industry, services, taxes, ex-agro), "
+    "with and without seasonal adjustment. BCB re-estimates the SA series every month; "
+    "revisions are kept as new rows. Released mid-month, ~2 months after the reference month."
+)
+
+if st.button("🏭 Download / refresh IBC-Br data", type="primary"):
+    bar = st.progress(0.0, text="Starting…")
+    result = update_ibcbr_data(lambda i, n, name: bar.progress(i / n, text=f"{name}…"))
+    bar.empty()
+    st.cache_data.clear()
+    errors = result[result["error"] != ""]
+    msg = f"{int(result['rows_added'].sum()):,} new values · latest month: {result['last_month'].dropna().max()}"
     (st.success if errors.empty else st.warning)(msg + ("" if errors.empty else f" · {len(errors)} series failed"))
     with st.expander("Details per series", expanded=not errors.empty):
         st.dataframe(result, hide_index=True, width="stretch")
