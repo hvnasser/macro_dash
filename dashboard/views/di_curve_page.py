@@ -13,7 +13,9 @@ import streamlit as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from dashboard.live_store import live_store
 from data_pipeline.di_curve import load_available_dates, load_curve_from_db, run_pipeline
+from data_pipeline.di_live import build_live_curve, fetch_live_quotes, quote_time
 
 st.set_page_config(page_title="DI Curve", layout="wide")
 
@@ -126,22 +128,56 @@ def _layout(title: str, x_title: str, y_title: str, height: int = 400) -> dict:
 # Sidebar
 # ---------------------------------------------------------------------------
 st.sidebar.header("DI Curve")
+store = live_store()
 
 available_dates = load_available_dates()
-if not available_dates:
-    st.title("Curva DI — Brazilian Interbank Yield Curve")
-    st.info("No data yet. Use the button below to fetch from B3.")
+latest_date = available_dates[0] if available_dates else None
+
+mode = st.sidebar.radio("Main curve", ["Live (B3, ~15 min delay)", "Last settlement"])
+live = mode.startswith("Live")
+
+st.title("Curva DI — Brazilian Interbank Yield Curve")
+
+if live:
+    c1, c2 = st.columns([1, 4])
+    if c1.button("🔄 Update live quotes", type="primary"):
+        with st.spinner("Fetching B3 quotes…"):
+            quotes, trade_date, fetched_at = fetch_live_quotes()
+        if quotes.empty:
+            c2.warning(f"No live quotes from B3 at {fetched_at:%H:%M} BRT (market opens ~09:16).")
+        else:
+            store.update(quotes=quotes, trade_date=trade_date, fetched_at=fetched_at,
+                         editor_ver=store.get("editor_ver", 0) + 1)
+    if store["quotes"] is None:
+        st.info("No live snapshot yet — click **Update live quotes**. Showing the last settlement meanwhile.")
+        live = False
+    else:
+        qt, ft = quote_time(store["fetched_at"]), store["fetched_at"]
+        c2.markdown(
+            f"**Live** — B3 quotes as of **~{qt:%H:%M} BRT** on {store['trade_date']:%d/%m/%Y} "
+            f"(fetched {ft:%H:%M}, ~15-min delay) · {len(store['overrides'])} manual rate(s)"
+        )
+
+if not live and not available_dates:
+    st.info("No settlement data yet. Use the button below to fetch from B3.")
     if st.button("Run Pipeline"):
         with st.spinner("Fetching…"):
             run_pipeline()
         st.rerun()
     st.stop()
 
-latest_date = available_dates[0]
+if live:
+    ref_iso = store["trade_date"].isoformat()
+    main_label = f"Live {quote_time(store['fetched_at']):%H:%M}"
+    past_dates = [d for d in available_dates if d < ref_iso]
+else:
+    ref_iso = latest_date
+    main_label = latest_date
+    past_dates = available_dates[1:]
 
 compare_date = st.sidebar.selectbox(
     "Compare with date",
-    options=["(none)"] + [d for d in available_dates if d != latest_date],
+    options=["(none)"] + [d for d in available_dates if d != main_label],
     index=0,
 )
 compare_date = None if compare_date == "(none)" else compare_date
@@ -160,28 +196,78 @@ with st.sidebar.expander("Update data"):
 # ---------------------------------------------------------------------------
 # Load data
 # ---------------------------------------------------------------------------
-df_main = _load(latest_date)
+if live:
+    df_main = _add_pct(build_live_curve(store["quotes"], store["trade_date"], store["overrides"]))
+else:
+    df_main = _load(latest_date)
 df_comp = _load(compare_date) if compare_date else pd.DataFrame()
 
-# For the delta table
-prev_1d_date = available_dates[1] if len(available_dates) > 1 else None
-prev_1w_date = _find_date_before(available_dates, latest_date, bdays=5)
+# For the delta table: D-1 = last settlement before the main curve, D-1W ≈ 5 biz days before
+prev_1d_date = past_dates[0] if past_dates else None
+prev_1w_date = _find_date_before(available_dates, ref_iso, bdays=5)
 
 df_1d = _load(prev_1d_date)
 df_1w = _load(prev_1w_date)
 
 if df_main.empty:
-    st.error(f"No curve data for {latest_date}.")
+    st.error(f"No curve data for {main_label}.")
     st.stop()
 
 # ---------------------------------------------------------------------------
 # Page header
 # ---------------------------------------------------------------------------
-st.title("Curva DI — Brazilian Interbank Yield Curve")
 st.caption(
-    f"Latest data: **{latest_date}**"
+    f"Main curve: **{main_label}**"
     + (f"   |   Comparing with: **{compare_date}**" if compare_date else "")
 )
+
+# ---------------------------------------------------------------------------
+# Live quotes & manual rates
+# ---------------------------------------------------------------------------
+if live:
+    n_manual = len(store["overrides"])
+    with st.expander(f"Live quotes & manual rates ({n_manual} manual)", expanded=n_manual > 0):
+        q = store["quotes"]
+        ed = pd.DataFrame({
+            "Contract": q["contract_code"].map(_short_code),
+            "DU": q["du"],
+            "Last (%)": q["last_rate"] * 100,
+            "Bid (%)": q["bid_rate"] * 100,
+            "Ask (%)": q["ask_rate"] * 100,
+            "Prev settle (%)": q["prev_settle"] * 100,
+            "Volume": q["volume"],
+            "B3 rate (%)": q["b3_rate"] * 100,
+            "Source": q["b3_source"],
+            "Manual rate (%)": q["contract_code"].map(store["overrides"]) * 100,
+        })
+        with st.form("manual_rates"):
+            edited = st.data_editor(
+                ed, hide_index=True, width="stretch", key=f"manual-{store.get('editor_ver', 0)}",
+                disabled=[c for c in ed.columns if c != "Manual rate (%)"],
+                column_config={
+                    "Manual rate (%)": st.column_config.NumberColumn(
+                        help="Type a rate (% a.a.) to override B3's rate for this contract. Leave blank to use B3.",
+                        format="%.3f", min_value=0.0, max_value=100.0),
+                    **{c: st.column_config.NumberColumn(format="%.3f")
+                       for c in ("Last (%)", "Bid (%)", "Ask (%)", "Prev settle (%)", "B3 rate (%)")},
+                },
+            )
+            apply_col, clear_col, _ = st.columns([1, 1, 4])
+            applied = apply_col.form_submit_button("Apply manual rates", type="primary")
+            cleared = clear_col.form_submit_button("Clear all manual rates")
+        if applied or cleared:
+            if cleared:
+                store["overrides"] = {}
+            else:
+                manual = edited["Manual rate (%)"]
+                codes = q["contract_code"]
+                store["overrides"] = {c: v / 100 for c, v in zip(codes, manual) if pd.notna(v)}
+            store["editor_ver"] = store.get("editor_ver", 0) + 1
+            st.rerun()
+        st.caption(
+            "B3 rate = last trade if the contract traded today, else bid/ask mid, else previous settlement. "
+            "Manual rates override it, stay after each quote update, and feed the curve and COPOM pricing."
+        )
 
 # Quick metrics
 m1, m2, m3, m4, m5 = st.columns(5)
@@ -210,24 +296,24 @@ c1, c2 = st.columns(2)
 
 with c1:
     fig1 = go.Figure()
-    fig1.add_trace(_curve_trace(df_main, "rate_pct", latest_date, COLOR_MAIN))
+    fig1.add_trace(_curve_trace(df_main, "rate_pct", main_label, COLOR_MAIN))
     if not df_comp.empty:
         fig1.add_trace(_curve_trace(df_comp, "rate_pct", compare_date, COLOR_COMP,
                                     width=1.5, dash=DASH_COMP, size=5))
     fig1.update_layout(**_layout(
-        f"① Spot Zero-Coupon Curve — {latest_date}",
+        f"① Spot Zero-Coupon Curve — {main_label}",
         "Contract", "Rate (% a.a.)", height=420,
     ))
     st.plotly_chart(fig1, use_container_width=True)
 
 with c2:
     fig2 = go.Figure()
-    fig2.add_trace(_curve_trace(df_main, "fwd_pct", latest_date, COLOR_MAIN))
+    fig2.add_trace(_curve_trace(df_main, "fwd_pct", main_label, COLOR_MAIN))
     if not df_comp.empty and "fwd_pct" in df_comp.columns:
         fig2.add_trace(_curve_trace(df_comp, "fwd_pct", compare_date, COLOR_COMP,
                                     width=1.5, dash=DASH_COMP, size=5))
     fig2.update_layout(**_layout(
-        f"② Full Forward Rate Curve — {latest_date}",
+        f"② Full Forward Rate Curve — {main_label}",
         "Contract", "Forward Rate (% a.a.)", height=420,
     ))
     st.plotly_chart(fig2, use_container_width=True)
@@ -259,7 +345,7 @@ c3, c4, c5 = st.columns(3)
 with c3:
     fig3 = go.Figure()
     if not df_q.empty:
-        fig3.add_trace(_filtered_trace(df_q, "fwd_pct", latest_date, COLOR_MAIN))
+        fig3.add_trace(_filtered_trace(df_q, "fwd_pct", main_label, COLOR_MAIN))
     if not df_q_c.empty:
         fig3.add_trace(_filtered_trace(df_q_c, "fwd_pct", compare_date, COLOR_COMP,
                                        width=1.5, dash=DASH_COMP, size=5))
@@ -271,7 +357,7 @@ with c3:
 with c4:
     fig4 = go.Figure()
     if not df_s.empty:
-        fig4.add_trace(_filtered_trace(df_s, "fwd_pct", latest_date, COLOR_MAIN))
+        fig4.add_trace(_filtered_trace(df_s, "fwd_pct", main_label, COLOR_MAIN))
     if not df_s_c.empty:
         fig4.add_trace(_filtered_trace(df_s_c, "fwd_pct", compare_date, COLOR_COMP,
                                        width=1.5, dash=DASH_COMP, size=5))
@@ -283,7 +369,7 @@ with c4:
 with c5:
     fig5 = go.Figure()
     if not df_a.empty:
-        fig5.add_trace(_filtered_trace(df_a, "fwd_pct", latest_date, COLOR_MAIN))
+        fig5.add_trace(_filtered_trace(df_a, "fwd_pct", main_label, COLOR_MAIN))
     if not df_a_c.empty:
         fig5.add_trace(_filtered_trace(df_a_c, "fwd_pct", compare_date, COLOR_COMP,
                                        width=1.5, dash=DASH_COMP, size=5))
@@ -296,7 +382,7 @@ with c5:
 # Delta table
 # ---------------------------------------------------------------------------
 st.divider()
-st.subheader(f"Rates & Deltas — {latest_date}")
+st.subheader(f"Rates & Deltas — {main_label}")
 
 def _merge_delta(base: pd.DataFrame, other: pd.DataFrame, suffix: str) -> pd.DataFrame:
     """Left-join base with other on contract_code, add a bps delta column."""
@@ -322,6 +408,8 @@ tbl = tbl.rename(columns={
     "rate_pct":      "Spot Rate (%)",
     "fwd_pct":       "Fwd Rate (%)",
 })
+if "source" in df_main:
+    tbl["Source"] = df_main["source"].values
 
 # Add delta columns
 tbl_work = df_main[["contract_code", "rate_pct"]].copy()
@@ -347,14 +435,15 @@ for col in delta_cols:
 styled = (
     tbl.style
     .format(fmt, na_rep="—")
-    .applymap(_colour_delta, subset=delta_cols)
+    .map(_colour_delta, subset=delta_cols)
 )
 
-st.dataframe(styled, use_container_width=True, height=600)
+st.dataframe(styled, width="stretch", height=600)
 
 st.caption(
     "Deltas in basis points (bps). "
     "Red = rates moved up · Green = rates moved down. "
     f"1D reference: {prev_1d_date or 'N/A'} · "
     f"1W reference: {prev_1w_date or 'N/A'}."
+    + (" Source: trade / mid (bid-ask) / prev_settle / manual." if live else "")
 )

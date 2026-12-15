@@ -12,9 +12,11 @@ import streamlit as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from dashboard.live_store import live_store
 from data_pipeline.bcb_meetings import load_meetings
 from data_pipeline.copom_pricing import DEFAULT_SMOOTHNESS, calculate_copom_pricing, hypothesis_curve
 from data_pipeline.di_curve import load_available_dates, load_curve_from_db
+from data_pipeline.di_live import build_live_curve, quote_time
 from data_pipeline.selic_rate import fetch_cdi, fetch_selic_target
 
 st.set_page_config(page_title="COPOM Pricing", layout="wide")
@@ -60,11 +62,23 @@ def _sgs(kind: str, d: str):
 st.sidebar.header("COPOM Pricing")
 
 available = _dates()
-if not available:
+store = live_store()
+LIVE = "live"
+options = ([LIVE] if store["quotes"] is not None else []) + available
+if not options:
     st.error("No DI curve data. Download it in the Update Data page.")
     st.stop()
 
-curve_date = st.sidebar.selectbox("DI curve date", available, index=0)
+choice = st.sidebar.selectbox(
+    "DI curve", options, index=0,
+    format_func=lambda o: f"Live (B3 ~{quote_time(store['fetched_at']):%H:%M})" if o == LIVE else o,
+    help="Live = snapshot last fetched on the DI Curve page (with your manual rates). "
+         "Update it there with “Update live quotes”.",
+)
+is_live = choice == LIVE
+curve_date = store["trade_date"].isoformat() if is_live else choice
+curve_label = (f"Live — B3 quotes ~{quote_time(store['fetched_at']):%H:%M} BRT"
+               f" ({len(store['overrides'])} manual)") if is_live else curve_date
 ref_date = date.fromisoformat(curve_date)
 horizon_y = st.sidebar.slider("Horizon (years)", 0.5, 3.0, 2.0, 0.5)
 smoothness = st.sidebar.slider(
@@ -77,7 +91,8 @@ smoothness = st.sidebar.slider(
 )
 max_du = int(252 * horizon_y)
 
-df_curve = _curve(curve_date)
+df_curve = (build_live_curve(store["quotes"], store["trade_date"], store["overrides"])
+            if is_live else _curve(curve_date))
 if df_curve.empty:
     st.error(f"No curve data for {curve_date}.")
     st.stop()
@@ -156,7 +171,7 @@ mt, ct = res.meetings, res.contracts
 
 st.title("COPOM Pricing")
 st.caption(
-    f"DI curve **{curve_date}** · CDI **{cdi0 * 100:.3f}%** · "
+    f"DI curve **{curve_label}** · CDI **{cdi0 * 100:.3f}%** · "
     f"horizon **{horizon_y:g}y** · meetings priced **{len(mt)}**"
 )
 
