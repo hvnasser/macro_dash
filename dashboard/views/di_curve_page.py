@@ -65,7 +65,8 @@ def _find_date_before(available: list[str], ref: str, bdays: int) -> str | None:
 CHART_TEMPLATE = "plotly_dark"
 COLOR_MAIN = "#00C8FF"
 COLOR_COMP = "#FF9F43"
-DASH_COMP = "dash"
+DASH_COMP = "dot"
+COLOR_D1 = "#A0A0A0"
 
 
 def _curve_trace(df: pd.DataFrame, y_col: str, label: str, color: str,
@@ -290,98 +291,8 @@ _metric(m5, "Long end",     df_main, idx=-1)
 st.divider()
 
 # ---------------------------------------------------------------------------
-# Chart 1 & 2 — full spot and full forward curves
-# ---------------------------------------------------------------------------
-c1, c2 = st.columns(2)
-
-with c1:
-    fig1 = go.Figure()
-    fig1.add_trace(_curve_trace(df_main, "rate_pct", main_label, COLOR_MAIN))
-    if not df_comp.empty:
-        fig1.add_trace(_curve_trace(df_comp, "rate_pct", compare_date, COLOR_COMP,
-                                    width=1.5, dash=DASH_COMP, size=5))
-    fig1.update_layout(**_layout(
-        f"① Spot Zero-Coupon Curve — {main_label}",
-        "Contract", "Rate (% a.a.)", height=420,
-    ))
-    st.plotly_chart(fig1, use_container_width=True)
-
-with c2:
-    fig2 = go.Figure()
-    fig2.add_trace(_curve_trace(df_main, "fwd_pct", main_label, COLOR_MAIN))
-    if not df_comp.empty and "fwd_pct" in df_comp.columns:
-        fig2.add_trace(_curve_trace(df_comp, "fwd_pct", compare_date, COLOR_COMP,
-                                    width=1.5, dash=DASH_COMP, size=5))
-    fig2.update_layout(**_layout(
-        f"② Full Forward Rate Curve — {main_label}",
-        "Contract", "Forward Rate (% a.a.)", height=420,
-    ))
-    st.plotly_chart(fig2, use_container_width=True)
-
-# ---------------------------------------------------------------------------
-# Charts 3, 4, 5 — quarterly / semester / annual forward rates
-# ---------------------------------------------------------------------------
-
-def _filter_by_months(df: pd.DataFrame, months: list[int]) -> pd.DataFrame:
-    df = df.copy()
-    df["_month"] = pd.to_datetime(df["expiry_date"]).dt.month
-    return df[df["_month"].isin(months)].drop(columns=["_month"]).reset_index(drop=True)
-
-# Jan=1, Apr=4, Jul=7, Oct=10
-quarterly_months  = [1, 4, 7, 10]
-semester_months   = [1, 7]
-annual_months     = [1]
-
-df_q  = _filter_by_months(df_main, quarterly_months)
-df_s  = _filter_by_months(df_main, semester_months)
-df_a  = _filter_by_months(df_main, annual_months)
-
-df_q_c = _filter_by_months(df_comp, quarterly_months) if not df_comp.empty else pd.DataFrame()
-df_s_c = _filter_by_months(df_comp, semester_months)  if not df_comp.empty else pd.DataFrame()
-df_a_c = _filter_by_months(df_comp, annual_months)    if not df_comp.empty else pd.DataFrame()
-
-c3, c4, c5 = st.columns(3)
-
-with c3:
-    fig3 = go.Figure()
-    if not df_q.empty:
-        fig3.add_trace(_filtered_trace(df_q, "fwd_pct", main_label, COLOR_MAIN))
-    if not df_q_c.empty:
-        fig3.add_trace(_filtered_trace(df_q_c, "fwd_pct", compare_date, COLOR_COMP,
-                                       width=1.5, dash=DASH_COMP, size=5))
-    fig3.update_layout(**_layout(
-        "③ Quarterly Fwd (Jan/Apr/Jul/Oct)", "Contract", "Forward Rate (% a.a.)", height=380,
-    ))
-    st.plotly_chart(fig3, use_container_width=True)
-
-with c4:
-    fig4 = go.Figure()
-    if not df_s.empty:
-        fig4.add_trace(_filtered_trace(df_s, "fwd_pct", main_label, COLOR_MAIN))
-    if not df_s_c.empty:
-        fig4.add_trace(_filtered_trace(df_s_c, "fwd_pct", compare_date, COLOR_COMP,
-                                       width=1.5, dash=DASH_COMP, size=5))
-    fig4.update_layout(**_layout(
-        "④ Semester Fwd (Jan/Jul)", "Contract", "Forward Rate (% a.a.)", height=380,
-    ))
-    st.plotly_chart(fig4, use_container_width=True)
-
-with c5:
-    fig5 = go.Figure()
-    if not df_a.empty:
-        fig5.add_trace(_filtered_trace(df_a, "fwd_pct", main_label, COLOR_MAIN))
-    if not df_a_c.empty:
-        fig5.add_trace(_filtered_trace(df_a_c, "fwd_pct", compare_date, COLOR_COMP,
-                                       width=1.5, dash=DASH_COMP, size=5))
-    fig5.update_layout(**_layout(
-        "⑤ Annual Fwd (January contracts)", "Contract", "Forward Rate (% a.a.)", height=380,
-    ))
-    st.plotly_chart(fig5, use_container_width=True)
-
-# ---------------------------------------------------------------------------
 # Delta table
 # ---------------------------------------------------------------------------
-st.divider()
 st.subheader(f"Rates & Deltas — {main_label}")
 
 def _merge_delta(base: pd.DataFrame, other: pd.DataFrame, suffix: str) -> pd.DataFrame:
@@ -447,3 +358,110 @@ st.caption(
     f"1W reference: {prev_1w_date or 'N/A'}."
     + (" Source: trade / mid (bid-ask) / prev_settle / manual." if live else "")
 )
+
+st.divider()
+
+# ---------------------------------------------------------------------------
+# Chart 1 & 2 — full spot and full forward curves
+# ---------------------------------------------------------------------------
+df_d1 = df_1d[df_1d["contract_code"].isin(df_main["contract_code"])] if not df_1d.empty else df_1d
+d1_label = f"D-1 settle {prev_1d_date}"
+c1, c2 = st.columns(2)
+
+with c1:
+    fig1 = go.Figure()
+    fig1.add_trace(_curve_trace(df_main, "rate_pct", main_label, COLOR_MAIN))
+    if not df_d1.empty:
+        fig1.add_trace(_curve_trace(df_d1, "rate_pct", d1_label, COLOR_D1, width=2, dash="dash", size=4))
+    if not df_comp.empty:
+        fig1.add_trace(_curve_trace(df_comp, "rate_pct", compare_date, COLOR_COMP,
+                                    width=1.5, dash=DASH_COMP, size=5))
+    fig1.update_layout(**_layout(
+        f"① Spot Zero-Coupon Curve — {main_label}",
+        "Contract", "Rate (% a.a.)", height=420,
+    ))
+    st.plotly_chart(fig1, width="stretch")
+
+with c2:
+    fig2 = go.Figure()
+    fig2.add_trace(_curve_trace(df_main, "fwd_pct", main_label, COLOR_MAIN))
+    if not df_d1.empty:
+        fig2.add_trace(_curve_trace(df_d1, "fwd_pct", d1_label, COLOR_D1, width=2, dash="dash", size=4))
+    if not df_comp.empty and "fwd_pct" in df_comp.columns:
+        fig2.add_trace(_curve_trace(df_comp, "fwd_pct", compare_date, COLOR_COMP,
+                                    width=1.5, dash=DASH_COMP, size=5))
+    fig2.update_layout(**_layout(
+        f"② Full Forward Rate Curve — {main_label}",
+        "Contract", "Forward Rate (% a.a.)", height=420,
+    ))
+    st.plotly_chart(fig2, width="stretch")
+
+# ---------------------------------------------------------------------------
+# Charts 3, 4, 5 — quarterly / semester / annual forward rates
+# ---------------------------------------------------------------------------
+
+def _filter_by_months(df: pd.DataFrame, months: list[int]) -> pd.DataFrame:
+    df = df.copy()
+    df["_month"] = pd.to_datetime(df["expiry_date"]).dt.month
+    return df[df["_month"].isin(months)].drop(columns=["_month"]).reset_index(drop=True)
+
+# Jan=1, Apr=4, Jul=7, Oct=10
+quarterly_months  = [1, 4, 7, 10]
+semester_months   = [1, 7]
+annual_months     = [1]
+
+df_q  = _filter_by_months(df_main, quarterly_months)
+df_s  = _filter_by_months(df_main, semester_months)
+df_a  = _filter_by_months(df_main, annual_months)
+
+df_q_c = _filter_by_months(df_comp, quarterly_months) if not df_comp.empty else pd.DataFrame()
+df_s_c = _filter_by_months(df_comp, semester_months)  if not df_comp.empty else pd.DataFrame()
+df_a_c = _filter_by_months(df_comp, annual_months)    if not df_comp.empty else pd.DataFrame()
+
+df_q_d1 = _filter_by_months(df_d1, quarterly_months) if not df_d1.empty else pd.DataFrame()
+df_s_d1 = _filter_by_months(df_d1, semester_months)  if not df_d1.empty else pd.DataFrame()
+df_a_d1 = _filter_by_months(df_d1, annual_months)    if not df_d1.empty else pd.DataFrame()
+
+c3, c4, c5 = st.columns(3)
+
+with c3:
+    fig3 = go.Figure()
+    if not df_q.empty:
+        fig3.add_trace(_filtered_trace(df_q, "fwd_pct", main_label, COLOR_MAIN))
+    if not df_q_d1.empty:
+        fig3.add_trace(_filtered_trace(df_q_d1, "fwd_pct", d1_label, COLOR_D1, width=2, dash="dash", size=4))
+    if not df_q_c.empty:
+        fig3.add_trace(_filtered_trace(df_q_c, "fwd_pct", compare_date, COLOR_COMP,
+                                       width=1.5, dash=DASH_COMP, size=5))
+    fig3.update_layout(**_layout(
+        "③ Quarterly Fwd (Jan/Apr/Jul/Oct)", "Contract", "Forward Rate (% a.a.)", height=380,
+    ))
+    st.plotly_chart(fig3, width="stretch")
+
+with c4:
+    fig4 = go.Figure()
+    if not df_s.empty:
+        fig4.add_trace(_filtered_trace(df_s, "fwd_pct", main_label, COLOR_MAIN))
+    if not df_s_d1.empty:
+        fig4.add_trace(_filtered_trace(df_s_d1, "fwd_pct", d1_label, COLOR_D1, width=2, dash="dash", size=4))
+    if not df_s_c.empty:
+        fig4.add_trace(_filtered_trace(df_s_c, "fwd_pct", compare_date, COLOR_COMP,
+                                       width=1.5, dash=DASH_COMP, size=5))
+    fig4.update_layout(**_layout(
+        "④ Semester Fwd (Jan/Jul)", "Contract", "Forward Rate (% a.a.)", height=380,
+    ))
+    st.plotly_chart(fig4, width="stretch")
+
+with c5:
+    fig5 = go.Figure()
+    if not df_a.empty:
+        fig5.add_trace(_filtered_trace(df_a, "fwd_pct", main_label, COLOR_MAIN))
+    if not df_a_d1.empty:
+        fig5.add_trace(_filtered_trace(df_a_d1, "fwd_pct", d1_label, COLOR_D1, width=2, dash="dash", size=4))
+    if not df_a_c.empty:
+        fig5.add_trace(_filtered_trace(df_a_c, "fwd_pct", compare_date, COLOR_COMP,
+                                       width=1.5, dash=DASH_COMP, size=5))
+    fig5.update_layout(**_layout(
+        "⑤ Annual Fwd (January contracts)", "Contract", "Forward Rate (% a.a.)", height=380,
+    ))
+    st.plotly_chart(fig5, width="stretch")
