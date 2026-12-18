@@ -20,6 +20,7 @@ from data_pipeline.credit import CREDIT_SERIES, update_credit_data
 from data_pipeline.ibcbr import update_ibcbr_data
 from data_pipeline.ipca import ITEMS as IPCA_ITEMS
 from data_pipeline.ipca import update_ipca_data
+from data_pipeline import markets
 from data_pipeline.di_curve import (
     fetch_di_settlements,
     recalculate_curve_from_db,
@@ -271,6 +272,56 @@ if st.button("🏭 Download / refresh IBC-Br data", type="primary"):
     (st.success if errors.empty else st.warning)(msg + ("" if errors.empty else f" · {len(errors)} series failed"))
     with st.expander("Details per series", expanded=not errors.empty):
         st.dataframe(result, hide_index=True, width="stretch")
+
+st.divider()
+
+# ---------------------------------------------------------------------------
+# Section 7 — Market prices (Yahoo, FRED, DI)
+# ---------------------------------------------------------------------------
+st.subheader("⑦ Market prices  (`market_assets` + `market_prices`)")
+st.caption(
+    f"{len(markets.ASSETS)} assets: equity indices & ETFs, FX, commodities, rates, credit, crypto and vol. "
+    "Each run re-checks the last 10 days and downloads the full history (from 2005) for new assets. "
+    "Stored closes are never overwritten; a day is saved only after that market's close (BRT)."
+)
+
+if st.button("🌎 Download / refresh market prices", type="primary"):
+    bar = st.progress(0.0, text="Starting…")
+    result = markets.update_market_data(lambda i, n, name: bar.progress(i / n, text=f"{name}…"))
+    bar.empty()
+    st.cache_data.clear()
+    errors = result[result["error"] != ""]
+    msg = f"{int(result['rows_added'].sum()):,} new prices · latest: {result['last_date'].dropna().max()}"
+    (st.success if errors.empty else st.warning)(msg + ("" if errors.empty else f" · {len(errors)} asset(s) failed"))
+    with st.expander("Details per asset", expanded=not errors.empty):
+        st.dataframe(result, hide_index=True, width="stretch")
+
+
+@st.cache_data(ttl=3600, show_spinner="Checking market data…")
+def _market_quality():
+    recent = markets.load_prices(start=date.today() - timedelta(days=200))
+    return markets.quality_report(recent) if not recent.empty else None
+
+
+with st.expander("Data quality — stale prices and suspicious jumps"):
+    try:
+        q = _market_quality()
+        if q is None:
+            st.info("No market prices stored yet.")
+        elif q.empty:
+            st.success("No stale assets or suspicious jumps.")
+        else:
+            st.warning(f"{len(q)} flag(s) to review — nothing is changed automatically.")
+            st.dataframe(q, hide_index=True, width="stretch")
+    except Exception as e:
+        st.error(f"Could not check market data: {e}")
+
+with st.expander(f"Asset catalog ({len(markets.ASSETS)})"):
+    st.dataframe(pd.DataFrame([{
+        "asset_id": a.asset_id, "name": a.name, "class": a.asset_class, "subclass": a.subclass,
+        "country": a.country, "region": a.region, "unit": a.unit, "quote": a.quote,
+        "source": a.source, "ticker": a.ticker,
+    } for a in markets.ASSETS]), hide_index=True, width="stretch", height=500)
 
 st.divider()
 

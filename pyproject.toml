@@ -16,6 +16,7 @@ dependencies = [
     "pyield==0.42.2",
     "polars>=0.20.0",
     "statsmodels>=0.14",
+    "yfinance>=0.2.50",
 ]
 
 [dependency-groups]

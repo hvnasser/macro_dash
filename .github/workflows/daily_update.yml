@@ -1,4 +1,4 @@
-name: Daily DI update
+name: Daily data update (DI + markets)
 
 # Primary trigger: Supabase pg_cron calls workflow_dispatch at 21:05 and 07:05 BRT
 # (see supabase/automation.sql) — exact timing, unlike GitHub's scheduler.
@@ -30,6 +30,14 @@ jobs:
 
       - name: Download B3 settlements and build curves
         run: uv run python scripts/daily_update.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+
+      # Runs even if the DI step failed, so one source never blocks the other
+      - name: Download market prices (Yahoo, FRED, DI 2Y/10Y)
+        if: always()
+        run: uv run python scripts/market_update.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
