@@ -14,6 +14,7 @@ import streamlit as st
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from dashboard.live_store import live_store
+from dashboard.settlement_check import render_badge
 from data_pipeline.di_curve import load_available_dates, load_curve_from_db, run_pipeline
 from data_pipeline.di_live import build_live_curve, fetch_live_quotes, quote_time
 
@@ -138,6 +139,7 @@ mode = st.sidebar.radio("Main curve", ["Live (B3, ~15 min delay)", "Last settlem
 live = mode.startswith("Live")
 
 st.title("Curva DI — Brazilian Interbank Yield Curve")
+render_badge("di-fix")
 
 if live:
     c1, c2 = st.columns([1, 4])

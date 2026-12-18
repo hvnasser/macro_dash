@@ -14,6 +14,7 @@ from bizdays import Calendar
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from dashboard.settlement_check import render_panel
 from data_pipeline.bcb_meetings import populate_meetings
 from data_pipeline.credit import CREDIT_SERIES, update_credit_data
 from data_pipeline.ibcbr import update_ibcbr_data
@@ -28,6 +29,10 @@ from data_pipeline.di_curve import (
 
 st.set_page_config(page_title="Data Management", layout="wide")
 st.title("Data Management")
+
+st.subheader("DI settlement check")
+render_panel()
+st.divider()
 
 _CAL = Calendar.load("ANBIMA")
 
@@ -101,6 +106,7 @@ if st.button("⬇️ Download & Save raw settlements", type="primary"):
             failed += 1
 
     progress.empty()
+    st.cache_data.clear()
     st.success(f"Done — {ok} days saved · {skipped} skipped · {failed} failed")
 
 st.divider()
@@ -170,6 +176,7 @@ if st.button("⚙️ Calculate / Recalculate curve vertices", type="primary"):
                 failed += 1
 
         progress.empty()
+        st.cache_data.clear()
         st.success(f"Done — {ok} days calculated · {skipped} skipped · {failed} failed")
 
 st.divider()
