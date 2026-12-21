@@ -289,16 +289,46 @@ def _fred_csv(series_id: str, attempts: int = 5) -> str:
     return r.text
 
 
+def _fred_api(series_id: str, start: date, key: str, attempts: int = 3) -> pd.DataFrame:
+    """Official FRED API (needs a free key). Missing values come as '.'."""
+    params = {"series_id": series_id, "api_key": key, "file_type": "json",
+              "observation_start": start.isoformat()}
+    for k in range(attempts):
+        try:
+            r = requests.get("https://api.stlouisfed.org/fred/series/observations", params=params, timeout=60)
+            r.raise_for_status()
+            break
+        except requests.RequestException:
+            if k == attempts - 1:
+                raise
+            _time.sleep(5 * (k + 1))
+    obs = pd.DataFrame(r.json().get("observations", []))
+    if obs.empty:
+        return pd.DataFrame(columns=["ref_date", "close"])
+    return obs[["date", "value"]].rename(columns={"date": "ref_date", "value": "close"})
+
+
 def fetch_fred(assets: list[Asset], start: dict[str, date]) -> dict:
-    """Per-asset result: DataFrame, or an error string if that series failed."""
+    """Per-asset result: DataFrame, or an error string if that series failed.
+
+    Uses the official API when FRED_API_KEY is set (required on GitHub runners:
+    FRED's website download blocks datacenter IPs), else the website CSV.
+    """
+    import os
+
+    key = os.environ.get("FRED_API_KEY", "").strip()
     out = {}
     for i, a in enumerate(assets):
         if i:
-            _time.sleep(3)
+            _time.sleep(0.5 if key else 3)
         try:
-            df = pd.read_csv(io.StringIO(_fred_csv(a.ticker)))
+            if key:
+                df = _fred_api(a.ticker, start[a.asset_id], key)
+            else:
+                df = pd.read_csv(io.StringIO(_fred_csv(a.ticker)))
         except Exception as e:
-            out[a.asset_id] = f"{type(e).__name__}: {e}"
+            msg = str(e).replace(key, "***") if key else str(e)
+            out[a.asset_id] = f"{type(e).__name__}: {msg}"
             continue
         df.columns = ["ref_date", "close"]
         df["close"] = pd.to_numeric(df["close"], errors="coerce")
