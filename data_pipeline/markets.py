@@ -270,17 +270,41 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
     return out
 
 
+_FRED_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                 "Accept": "text/csv,*/*"}
+
+
+def _fred_csv(series_id: str, attempts: int = 5) -> str:
+    # FRED throttles bursts from datacenter IPs (GitHub runners) with 403/429: retry with backoff.
+    for k in range(attempts):
+        r = requests.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
+                         headers=_FRED_HEADERS, timeout=60)
+        if r.status_code not in (403, 429, 500, 502, 503, 504):
+            r.raise_for_status()
+            return r.text
+        if k < attempts - 1:
+            _time.sleep(10 * (k + 1))
+    r.raise_for_status()
+    return r.text
+
+
 def fetch_fred(assets: list[Asset], start: dict[str, date]) -> dict:
+    """Per-asset result: DataFrame, or an error string if that series failed."""
     out = {}
-    for a in assets:
-        r = requests.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={a.ticker}", timeout=60)
-        r.raise_for_status()
-        df = pd.read_csv(io.StringIO(r.text))
+    for i, a in enumerate(assets):
+        if i:
+            _time.sleep(3)
+        try:
+            df = pd.read_csv(io.StringIO(_fred_csv(a.ticker)))
+        except Exception as e:
+            out[a.asset_id] = f"{type(e).__name__}: {e}"
+            continue
         df.columns = ["ref_date", "close"]
         df["close"] = pd.to_numeric(df["close"], errors="coerce")
         df["ref_date"] = pd.to_datetime(df["ref_date"]).dt.date
-        out[a.asset_id] = _frame(df.loc[df["ref_date"] >= start[a.asset_id], "ref_date"],
-                                 df.loc[df["ref_date"] >= start[a.asset_id], "close"].values)
+        keep = df["ref_date"] >= start[a.asset_id]
+        out[a.asset_id] = _frame(df.loc[keep, "ref_date"], df.loc[keep, "close"].values)
     return out
 
 
@@ -380,10 +404,12 @@ def update_market_data(progress=None, now: datetime | None = None) -> pd.DataFra
         for a in assets:
             if progress:
                 progress(done, total, f"saving {a.name}")
-            df = _final_rows(a, data[a.asset_id], now) if a.asset_id in data else pd.DataFrame()
+            got = data.get(a.asset_id)
+            asset_err = got if isinstance(got, str) else ""
+            df = _final_rows(a, got, now) if isinstance(got, pd.DataFrame) else pd.DataFrame()
             try:
                 added = save_prices(a.asset_id, df)
-                e2 = err or ("" if not df.empty or a.asset_id in latest else "no data")
+                e2 = err or asset_err or ("" if not df.empty or a.asset_id in latest else "no data")
             except Exception as e:
                 added, e2 = 0, f"{type(e).__name__}: {e}"
             out.append({"asset_id": a.asset_id, "name": a.name, "source": src,
