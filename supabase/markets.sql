@@ -3,8 +3,9 @@
 --
 -- market_assets : catalog, synced from data_pipeline/markets.py (metadata,
 --                 overwritten on each sync)
--- market_prices : one row per asset per day. First value wins: stored closes
---                 are never overwritten. Gaps (holidays) are simply no row.
+-- market_prices : one row per asset per day. Gaps (holidays) are simply no row.
+--                 FRED/DI rows are never overwritten; Yahoo's last 10 days are
+--                 refreshed each run (Yahoo revises recent closes).
 -- =============================================================================
 
 create table if not exists market_assets (

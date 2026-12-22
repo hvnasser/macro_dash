@@ -281,13 +281,21 @@ st.divider()
 st.subheader("⑦ Market prices  (`market_assets` + `market_prices`)")
 st.caption(
     f"{len(markets.ASSETS)} assets: equity indices & ETFs, FX, commodities, rates, credit, crypto and vol. "
-    "Each run re-checks the last 10 days and downloads the full history (from 2005) for new assets. "
-    "Stored closes are never overwritten; a day is saved only after that market's close (BRT)."
+    "Each run downloads the full history (from 2005) for new assets and re-checks the last 10 days. "
+    "Yahoo revises recent closes, so those 10 days are overwritten each run (older history is frozen), and "
+    "FX one-day spikes that fully revert (Yahoo bad prints) are removed. A day is saved only after that "
+    "market's close (BRT)."
 )
 
+rebuild = st.checkbox(
+    "Repair: re-download the full Yahoo history and overwrite it (removes frozen provisional closes "
+    "and FX bad prints; takes a few minutes)",
+    help="Normal runs already refresh the last 10 days. Use this once to clean data stored before that fix.",
+)
 if st.button("🌎 Download / refresh market prices", type="primary"):
     bar = st.progress(0.0, text="Starting…")
-    result = markets.update_market_data(lambda i, n, name: bar.progress(i / n, text=f"{name}…"))
+    result = markets.update_market_data(lambda i, n, name: bar.progress(i / n, text=f"{name}…"),
+                                        rebuild_yahoo=rebuild)
     bar.empty()
     st.cache_data.clear()
     errors = result[result["error"] != ""]

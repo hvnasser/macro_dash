@@ -13,7 +13,9 @@ STORAGE
 -------
 market_assets  catalog (this file is the source of truth; synced on each update)
 market_prices  one row per (asset_id, ref_date): close (+ adj_close for Yahoo).
-               First value wins — stored closes are never overwritten.
+               FRED/DI: first value wins. Yahoo revises recent closes (FX for hours
+               after the London-midnight snapshot), so its last LOOKBACK_DAYS are
+               overwritten on every run; older history is frozen.
 
 MISSING PRICES
 --------------
@@ -23,7 +25,10 @@ MISSING PRICES
 3. Gaps are handled when reading: `price_panel` puts everything on a Mon–Fri
    calendar and carries the last price forward for up to FILL_LIMIT days
    (holidays → 0% change); older gaps stay NaN and count as stale.
-4. `quality_report` flags stale assets and suspicious one-day jumps for review.
+4. FX one-day spikes that fully revert (Yahoo bad prints, e.g. USDCOP 3379 → 33.4)
+   are removed (`spike_dates`, 3.5σ). Other classes are not auto-cleaned: there a
+   reverting 5σ day is usually real (March 2020).
+5. `quality_report` flags stale assets and suspicious one-day jumps for review.
 """
 
 from __future__ import annotations
@@ -241,17 +246,42 @@ def _frame(dates, close, adj=None) -> pd.DataFrame:
     return df.dropna(subset=["close"])
 
 
+# 3.5σ removes <1% of points for the noisiest EM pairs (CLP, COP, KRW, CNY) and ~0.05% for G10
+SPIKE_SIGMA = 3.5
+CONTEXT_DAYS = 400   # history fetched around the write window so spikes can be measured
+
+
+def spike_dates(close: pd.Series, k: float = SPIKE_SIGMA) -> list:
+    """Dates of one-day spikes that fully revert: |move| > k·σ on the day and on the
+    next day in the opposite direction, ending within 30% of where it started.
+    σ is a robust (median-absolute) daily vol over the previous year."""
+    s = close[close > 0].dropna()
+    r = np.log(s).diff()
+    sd = (r - r.median()).abs().rolling(252, min_periods=60).median().shift(1) * 1.4826
+    nxt = r.shift(-1)
+    hit = ((r.abs() > k * sd) & (nxt.abs() > k * sd) & (np.sign(r) != np.sign(nxt))
+           & ((r + nxt).abs() < 0.3 * r.abs()))
+    return [d.date() for d in s.index[hit.fillna(False)]]
+
+
 def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, attempts: int = 3) -> dict:
+    """Per asset: DataFrame from start[asset] on, with df.attrs["spikes"] = FX bad prints removed.
+
+    Yahoo's EM FX feed has one-day spikes that revert (e.g. USDCOP 3379 → 33.4 → 3289,
+    USDCLP 1012 → 988 → 1014);
+    for FX those are dropped. For other classes a reverting 5σ day is usually real
+    (March 2020), so they are kept and only flagged by quality_report.
+    """
     import yfinance as yf
 
     out = {}
     for i in range(0, len(assets), chunk):
         batch = assets[i:i + chunk]
-        first = min(start[a.asset_id] for a in batch)
+        first = min(start[a.asset_id] for a in batch) - timedelta(days=CONTEXT_DAYS)
         for k in range(attempts):
             try:
-                data = yf.download([a.ticker for a in batch], start=first.isoformat(), progress=False,
-                                   group_by="ticker", auto_adjust=False, threads=True)
+                data = yf.download([a.ticker for a in batch], start=max(first, HISTORY_START).isoformat(),
+                                   progress=False, group_by="ticker", auto_adjust=False, threads=True)
                 break
             except Exception:
                 if k == attempts - 1:
@@ -264,8 +294,12 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
                 d = data[a.ticker].dropna(subset=["Close"])
             except KeyError:
                 continue
-            d = d[d.index.date >= start[a.asset_id]]
-            out[a.asset_id] = _frame(d.index, d["Close"].values, d["Adj Close"].values)
+            spikes = spike_dates(d["Close"]) if a.asset_class == "FX" else []
+            keep = ~pd.Index(d.index.date).isin(spikes) & (d.index.date >= start[a.asset_id])
+            d = d[keep]
+            frame = _frame(d.index, d["Close"].values, d["Adj Close"].values)
+            frame.attrs["spikes"] = [x for x in spikes if x >= start[a.asset_id]]
+            out[a.asset_id] = frame
         _time.sleep(1)
     return out
 
@@ -398,27 +432,42 @@ def _final_rows(a: Asset, df: pd.DataFrame, now: datetime) -> pd.DataFrame:
     return df[keep]
 
 
-def save_prices(asset_id: str, df: pd.DataFrame, batch: int = 1000) -> int:
+def save_prices(asset_id: str, df: pd.DataFrame, overwrite: bool = False, batch: int = 1000) -> int:
+    """Insert prices. overwrite=False: stored values win. overwrite=True: replace them
+    (used for Yahoo's refresh window, where recent closes get revised)."""
     if df.empty:
         return 0
     recs = df.assign(asset_id=asset_id, ref_date=df["ref_date"].astype(str))
     recs = _clean_records(recs[["asset_id", "ref_date", "close", "adj_close"]].to_dict(orient="records"))
-    client, added = get_client(), 0
+    client, written = get_client(), 0
     for i in range(0, len(recs), batch):
         r = client.table("market_prices").upsert(recs[i:i + batch], on_conflict="asset_id,ref_date",
-                                                 ignore_duplicates=True).execute()
-        added += len(r.data or [])
-    return added
+                                                 ignore_duplicates=not overwrite).execute()
+        written += len(r.data or [])
+    return written
 
 
-def update_market_data(progress=None, now: datetime | None = None) -> pd.DataFrame:
-    """Sync the catalog, then download new prices (last LOOKBACK_DAYS for known assets,
-    full history from HISTORY_START for new ones). Idempotent."""
+def delete_prices(asset_id: str, dates: list[date]) -> None:
+    for i in range(0, len(dates), 200):
+        (get_client().table("market_prices").delete().eq("asset_id", asset_id)
+         .in_("ref_date", [d.isoformat() for d in dates[i:i + 200]]).execute())
+
+
+def update_market_data(progress=None, now: datetime | None = None, rebuild_yahoo: bool = False) -> pd.DataFrame:
+    """Sync the catalog, then download prices: the last LOOKBACK_DAYS for known assets,
+    full history from HISTORY_START for new ones. Idempotent.
+
+    Yahoo revises recent closes (FX especially), so its window is OVERWRITTEN each run
+    and FX spike-and-revert prints inside it are deleted; older history stays frozen.
+    rebuild_yahoo=True re-downloads and overwrites the whole Yahoo history (repair).
+    """
     now = now or datetime.now(BRT)
     sync_catalog()
     latest = _latest_dates()
     start = {a.asset_id: (latest[a.asset_id] - timedelta(days=LOOKBACK_DAYS)) if a.asset_id in latest
              else HISTORY_START for a in ASSETS}
+    if rebuild_yahoo:
+        start.update({a.asset_id: HISTORY_START for a in ASSETS if a.source == "yahoo"})
     by_source = {s: [a for a in ASSETS if a.source == s] for s in ("yahoo", "fred", "di")}
     fetchers = {"yahoo": fetch_yahoo, "fred": fetch_fred, "di": fetch_di}
 
@@ -437,14 +486,18 @@ def update_market_data(progress=None, now: datetime | None = None) -> pd.DataFra
             got = data.get(a.asset_id)
             asset_err = got if isinstance(got, str) else ""
             df = _final_rows(a, got, now) if isinstance(got, pd.DataFrame) else pd.DataFrame()
+            spikes = got.attrs.get("spikes", []) if isinstance(got, pd.DataFrame) else []
             try:
-                added = save_prices(a.asset_id, df)
+                added = save_prices(a.asset_id, df, overwrite=(src == "yahoo"))
+                if spikes:
+                    delete_prices(a.asset_id, spikes)
                 e2 = err or asset_err or ("" if not df.empty or a.asset_id in latest else "no data")
             except Exception as e:
                 added, e2 = 0, f"{type(e).__name__}: {e}"
             out.append({"asset_id": a.asset_id, "name": a.name, "source": src,
                         "last_date": str(df["ref_date"].max()) if not df.empty else None,
-                        "rows_added": added, "error": e2})
+                        "rows_added": added, "spikes_removed": len(spikes),
+                        "error": e2})
             done += 1
     return pd.DataFrame(out)
 
