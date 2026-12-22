@@ -102,7 +102,7 @@ def _style(df: pd.DataFrame, kinds: pd.Series, stale: pd.Series):
         return f"background-color: {'rgba(26,152,80,0.18)' if v > 0 else 'rgba(215,48,39,0.18)'}; font-weight: 600"
 
     sty = sty.map(colour, subset=CHANGE_COLS).map(zcolour, subset=["z 1D"])
-    sty = sty.apply(lambda r: ["color: #9e9e9e" if stale[r.name] and pd.notna(v) else "" for v in r], axis=1)
+    sty = sty.apply(lambda r: ["color: #9e9e9e" if stale[r.name] else "" for _ in r], axis=1)
     return sty
 
 
