@@ -1,0 +1,110 @@
+"""
+Market Monitor — one row per asset: level, period changes, z-score, 52w range
+==============================================================================
+
+DISPLAY CONVENTIONS
+-------------------
+FX        Shown as USD vs the currency (up = stronger USD). Pairs quoted as
+          "USD per XXX" (EURUSD, GBPUSD…) are inverted; "XXX per USD" pairs are
+          kept; crosses without USD (e.g. EURCHF) are shown as quoted.
+Changes   % for prices · bps for Rates and Credit spreads (%-quoted) ·
+          points for volatility indices (VIX, VVIX, MOVE).
+          ETFs use the dividend-adjusted close for returns (total return).
+          Look-backs are calendar-based (1W = 7 days, 1M, 3M, 1Y); YTD is vs the
+          last price of the previous year.
+
+MISSING PRICES (monitor rule)
+-----------------------------
+Each asset is measured from its OWN last real price on or before the as-of
+date: 1D is vs its previous real price, period bases are its last price on or
+before the target date. A holiday therefore shows the asset's last actual move,
+not a carried-forward zero. A row is flagged stale only when its last price is
+older than its source normally lags (EXPECTED_LAG weekdays).
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+import pandas as pd
+
+from data_pipeline.markets import BY_ID, Asset
+
+PERIODS = {"1D": None, "1W": pd.DateOffset(days=7), "1M": pd.DateOffset(months=1),
+           "3M": pd.DateOffset(months=3), "YTD": "ytd", "1Y": pd.DateOffset(years=1)}
+SPARK_OBS = 63
+EXPECTED_LAG = {"fred": 2, "yahoo": 1, "di": 1}   # weekdays a source may lag before "stale"
+
+
+def fx_inverted(a: Asset) -> bool:
+    return a.asset_class == "FX" and bool(re.fullmatch(r"USD per [A-Z]{3}", a.quote))
+
+
+def display_name(a: Asset) -> str:
+    return f"USD{a.quote[-3:]}" if fx_inverted(a) else a.name
+
+
+def change_kind(a: Asset) -> str:
+    if a.asset_class in ("Rates", "Credit") and a.unit == "%":
+        return "bps"
+    if a.subclass == "Volatility":
+        return "pts"
+    return "pct"
+
+
+def _change(kind: str, base: float, now: float) -> float:
+    if pd.isna(base) or pd.isna(now):
+        return np.nan
+    if kind == "pct":
+        return (now / base - 1) * 100
+    return (now - base) * (100 if kind == "bps" else 1)
+
+
+def monitor_table(long: pd.DataFrame, asof: pd.Timestamp | None = None) -> pd.DataFrame:
+    """long: asset_id, ref_date, close, adj_close (enough history for 1Y + z-score)."""
+    long = long[long["asset_id"].isin(BY_ID)]
+    asof = pd.Timestamp(asof) if asof is not None else long["ref_date"].max()
+    long = long[long["ref_date"] <= asof].sort_values("ref_date")
+
+    rows = []
+    for aid, g in long.groupby("asset_id"):
+        a = BY_ID[aid]
+        inv, kind = fx_inverted(a), change_kind(a)
+        g = g.set_index("ref_date")
+        level = (1 / g["close"]) if inv else g["close"]
+        ret = g["adj_close"].fillna(g["close"])
+        ret = (1 / ret) if inv else ret
+        series = ret if kind == "pct" else level
+        ref = level.index[-1]
+        last = level.iloc[-1]
+
+        row = {"asset_id": aid, "Asset": display_name(a), "Class": a.asset_class, "Subclass": a.subclass,
+               "Country": a.country, "Region": a.region, "Last": last,
+               "Market quote": g["close"].iloc[-1] if inv else np.nan, "kind": kind}
+        for label, back in PERIODS.items():
+            if back is None:
+                base = series.iloc[-2] if len(series) > 1 else np.nan
+            elif back == "ytd":
+                base = series.asof(pd.Timestamp(asof.year - 1, 12, 31))
+            else:
+                target = ref - back
+                base = series.asof(target) if target >= series.index[0] else np.nan
+            row[label] = _change(kind, base, series.iloc[-1])
+
+        daily = (np.log(series).diff() * 100) if kind == "pct" else series.diff() * (100 if kind == "bps" else 1)
+        sd = daily.iloc[-253:-1].std()
+        row["z 1D"] = daily.iloc[-1] / sd if sd and pd.notna(sd) and pd.notna(daily.iloc[-1]) else np.nan
+
+        yr = level.loc[ref - pd.DateOffset(years=1):]
+        lo, hi = yr.min(), yr.max()
+        row["52w range"] = (last - lo) / (hi - lo) * 100 if hi > lo else np.nan
+        row["52w low"], row["52w high"] = lo, hi
+        row["Trend 3M"] = level.iloc[-SPARK_OBS:].round(6).tolist()
+
+        lag = len(pd.bdate_range(ref, asof)) - 1
+        row["Last date"] = ref.date()
+        row["stale_days"] = lag
+        row["stale"] = lag > EXPECTED_LAG.get(a.source, 1)
+        rows.append(row)
+    return pd.DataFrame(rows)
