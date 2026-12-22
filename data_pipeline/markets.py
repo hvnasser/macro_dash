@@ -25,10 +25,12 @@ MISSING PRICES
 3. Gaps are handled when reading: `price_panel` puts everything on a Mon–Fri
    calendar and carries the last price forward for up to FILL_LIMIT days
    (holidays → 0% change); older gaps stay NaN and count as stale.
-4. FX one-day spikes that fully revert (Yahoo bad prints, e.g. USDCOP 3379 → 33.4)
+4. Yahoo FX ("XXX=X") daily bars are dated one day late since Aug-2010; the value for
+   day D is the next bar's open (London midnight ≈ 21:00 BRT), see FX_REDATE_FROM.
+5. FX one-day spikes that fully revert (Yahoo bad prints, e.g. USDCOP 3379 → 33.4)
    are removed (`spike_dates`, 3.5σ). Other classes are not auto-cleaned: there a
    reverting 5σ day is usually real (March 2020).
-5. `quality_report` flags stale assets and suspicious one-day jumps for review.
+6. `quality_report` flags stale assets and suspicious one-day jumps for review.
 """
 
 from __future__ import annotations
@@ -248,6 +250,12 @@ def _frame(dates, close, adj=None) -> pd.DataFrame:
 
 # 3.5σ removes <1% of points for the noisiest EM pairs (CLP, COP, KRW, CNY) and ~0.05% for G10
 SPIKE_SIGMA = 3.5
+# Yahoo FX ("XXX=X") daily bars are dated one day late since Aug-2010: a finished bar's
+# close ≈ its open = the price at the bar's start (London midnight of the previous day).
+# Correlation with the dollar index (DXY, a NY future) is ~0 same-day but 0.5–0.9 when
+# FX is moved back one bar. From this date the value for day D is the OPEN of the next
+# bar (never provisional, even while that bar is live); before it, Yahoo's own close.
+FX_REDATE_FROM = date(2010, 8, 1)
 CONTEXT_DAYS = 400   # history fetched around the write window so spikes can be measured
 
 
@@ -262,6 +270,17 @@ def spike_dates(close: pd.Series, k: float = SPIKE_SIGMA) -> list:
     hit = ((r.abs() > k * sd) & (nxt.abs() > k * sd) & (np.sign(r) != np.sign(nxt))
            & ((r + nxt).abs() < 0.3 * r.abs()))
     return [d.date() for d in s.index[hit.fillna(False)]]
+
+
+def _redate_fx(d: pd.DataFrame) -> pd.DataFrame:
+    """Value for each bar's date = next bar's open (from FX_REDATE_FROM); the last bar,
+    which has no next bar yet, is dropped until the next run."""
+    d = d.sort_index().copy()
+    nxt_open = d["Open"].shift(-1)
+    late = d.index.date >= FX_REDATE_FROM
+    d.loc[late, "Close"] = nxt_open[late]
+    d["Adj Close"] = d["Close"]
+    return d.dropna(subset=["Close"])
 
 
 def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, attempts: int = 3) -> dict:
@@ -294,6 +313,8 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
                 d = data[a.ticker].dropna(subset=["Close"])
             except KeyError:
                 continue
+            if a.ticker.endswith("=X"):
+                d = _redate_fx(d)
             spikes = spike_dates(d["Close"]) if a.asset_class == "FX" else []
             keep = ~pd.Index(d.index.date).isin(spikes) & (d.index.date >= start[a.asset_id])
             d = d[keep]

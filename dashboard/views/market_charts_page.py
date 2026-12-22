@@ -1,0 +1,248 @@
+"""
+Market Charts — performance, rankings, spreads & ratios, correlations
+"""
+
+import os
+import sys
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+from data_pipeline import markets
+from data_pipeline import market_charts as mc
+from data_pipeline.market_monitor import PERIODS, change_kind, monitor_table
+
+st.set_page_config(page_title="Market Charts", layout="wide")
+
+TEMPLATE = "plotly_white"
+UP, DOWN = "#1a9850", "#d73027"
+CLASS_ORDER = ["Equity", "FX", "Rates", "Credit", "Commodity", "Others"]
+RANGES = {"1M": 31, "3M": 92, "6M": 183, "YTD": None, "1Y": 366, "3Y": 3 * 366, "5Y": 5 * 366,
+          "10Y": 10 * 366, "Max": None}
+DEFAULT_CORR = ["EQ_US_SPX", "EQ_US_NDX", "EQ_BR_IBOV", "EQ_EM_EEM", "FX_US_DXY", "FX_BR_USDBRL",
+                "FX_JP_USDJPY", "RT_US_2Y", "RT_US_10Y", "CR_US_HY", "CM_GOLD", "CM_BRENT", "CM_COPPER",
+                "OT_BTC", "OT_US_VIX"]
+
+ALL_IDS = [a.asset_id for a in sorted(markets.ASSETS, key=lambda a: (CLASS_ORDER.index(a.asset_class), a.subclass))]
+
+
+def _fmt_option(aid: str) -> str:
+    a = markets.BY_ID[aid]
+    return f"{mc.label(aid)}  ·  {a.asset_class}"
+
+
+@st.cache_data(ttl=3600, show_spinner="Loading prices…")
+def _load(ids: tuple, start: date) -> pd.DataFrame:
+    return markets.load_prices(list(ids), start=start)
+
+
+@st.cache_data(ttl=3600)
+def _latest() -> date | None:
+    rows = markets.get_client().table("market_prices_latest").select("last_date").execute().data
+    return max((date.fromisoformat(r["last_date"]) for r in rows), default=None)
+
+
+def _start(rng: str, end: date) -> date:
+    if rng == "Max":
+        return markets.HISTORY_START
+    if rng == "YTD":
+        return date(end.year - 1, 12, 31)
+    return end - timedelta(days=RANGES[rng])
+
+
+def _layout(fig: go.Figure, title: str, height: int = 480, **kw):
+    fig.update_layout(title=title, template=TEMPLATE, height=height, hovermode="x unified",
+                      margin=dict(t=60, b=40, l=10, r=10),
+                      legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0), **kw)
+
+
+latest = _latest()
+if latest is None:
+    st.title("Market Charts")
+    st.info("No market prices yet. Go to **Update Data → ⑦ Market prices** and download them.")
+    st.stop()
+
+st.title("Market Charts")
+st.caption(f"Data up to **{latest:%d/%m/%Y}** · FX shown as USD vs currency (+ = stronger USD) · "
+           "ETF performance includes dividends · holidays carried forward up to 5 weekdays.")
+
+tab_perf, tab_rank, tab_spread, tab_corr = st.tabs(["Performance", "Rankings", "Spreads & ratios", "Correlations"])
+
+# ---------------------------------------------------------------------------
+# Performance
+# ---------------------------------------------------------------------------
+with tab_perf:
+    c1, c2, c3 = st.columns([4, 2, 2])
+    ids = c1.multiselect("Assets", ALL_IDS, default=["EQ_US_SPX", "EQ_BR_IBOV", "EQ_EM_EEM", "CM_GOLD"],
+                         format_func=_fmt_option, key="perf_ids")
+    rng = c2.segmented_control("Period", list(RANGES), default="1Y", key="perf_rng") or "1Y"
+    mode = c3.radio("Show", ["Performance", "Levels"], horizontal=True, key="perf_mode",
+                    help="Performance: prices rebased to 100, rates/spreads/vol as change from start (bps/pts). "
+                         "Levels: actual values (two assets → one axis each).")
+    log = st.checkbox("Log scale", key="perf_log")
+    if ids:
+        long = _load(tuple(ids), _start(rng, latest))
+        level, tr = mc.wide(long), mc.wide(long, "adj_close")
+        fig = go.Figure()
+        if mode == "Performance":
+            reb, chg = mc.performance(level, tr)
+            for aid in reb:
+                fig.add_trace(go.Scatter(x=reb.index, y=reb[aid], name=f"{mc.label(aid)} ({reb[aid].dropna().iloc[-1] - 100:+.1f}%)"))
+            for aid in chg:
+                unit = "bps" if change_kind(markets.BY_ID[aid]) == "bps" else "pts"
+                fig.add_trace(go.Scatter(x=chg.index, y=chg[aid], yaxis="y2" if not reb.empty else "y",
+                                         line=dict(dash="dot"),
+                                         name=f"{mc.label(aid)} ({chg[aid].dropna().iloc[-1]:+.0f} {unit}, rhs)"
+                                         if not reb.empty else f"{mc.label(aid)} ({chg[aid].dropna().iloc[-1]:+.0f} {unit})"))
+            extra = dict(yaxis=dict(title="Rebased = 100" if not reb.empty else "Change", type="log" if log else "linear"))
+            if not reb.empty and not chg.empty:
+                extra["yaxis2"] = dict(title="Change (bps / pts)", overlaying="y", side="right", showgrid=False)
+            _layout(fig, f"Performance — {rng}", **extra)
+        else:
+            two = len(ids) == 2
+            for i, aid in enumerate(ids):
+                s = level[aid].dropna() if aid in level else pd.Series(dtype=float)
+                fig.add_trace(go.Scatter(x=s.index, y=s, name=mc.label(aid) + (" (rhs)" if two and i == 1 else ""),
+                                         yaxis="y2" if two and i == 1 else "y"))
+            extra = dict(yaxis=dict(type="log" if log else "linear"))
+            if two:
+                extra["yaxis2"] = dict(overlaying="y", side="right", showgrid=False, type="log" if log else "linear")
+            _layout(fig, f"Levels — {rng}", **extra)
+        st.plotly_chart(fig, width="stretch")
+
+# ---------------------------------------------------------------------------
+# Rankings
+# ---------------------------------------------------------------------------
+@st.cache_data(ttl=3600, show_spinner="Computing changes…")
+def _monitor(end: date) -> pd.DataFrame:
+    return monitor_table(markets.load_prices(start=end - timedelta(days=420)), pd.Timestamp(end))
+
+
+with tab_rank:
+    mon = _monitor(latest)
+    c1, c2, c3, c4 = st.columns([2, 3, 2, 2])
+    by = c1.radio("Group by", ["Class", "Subclass", "Region"], horizontal=True, key="rk_by")
+    groups = sorted(mon[by].dropna().unique(), key=lambda g: (CLASS_ORDER.index(g) if g in CLASS_ORDER else 99, g))
+    grp = c2.selectbox(by, groups, key="rk_grp")
+    period = c3.selectbox("Period", list(PERIODS), index=list(PERIODS).index("1M"), key="rk_period")
+    metric = c4.radio("Rank by", ["Change", "z-score"], horizontal=True, key="rk_metric",
+                      help="z-scores have no units, so they also rank mixed groups (e.g. % and bps) fairly.")
+    sub = mon[mon[by] == grp]
+    col = period if metric == "Change" else f"z {period}"
+    kinds = [None] if metric == "z-score" else sorted(sub["kind"].unique())
+    for kind in kinds:
+        part = sub if kind is None else sub[sub["kind"] == kind]
+        part = part.dropna(subset=[col]).sort_values(col)
+        if part.empty:
+            continue
+        unit = {"pct": "%", "bps": " bps", "pts": " pts", None: "σ"}[kind]
+        fig = go.Figure(go.Bar(
+            x=part[col], y=part["Asset"], orientation="h",
+            marker_color=[UP if v > 0 else DOWN for v in part[col]],
+            text=[f"{v:+.2f}{unit}" if kind in ("pct", "pts") else f"{v:+.{0 if kind == 'bps' else 1}f}{unit}"
+                  for v in part[col]],
+            textposition="outside", cliponaxis=False,
+            hovertemplate="<b>%{y}</b><br>%{x:+.2f}" + unit + "<extra></extra>",
+        ))
+        title = f"{grp} — {period} {'change' if metric == 'Change' else 'z-score'}"
+        if kind and len(kinds) > 1:
+            title += f" ({unit.strip()})"
+        _layout(fig, title, height=max(260, 24 * len(part) + 90))
+        fig.update_layout(hovermode="closest", yaxis=dict(automargin=True))
+        st.plotly_chart(fig, width="stretch", key=f"rank-{kind}")
+    st.caption("FX: + = stronger USD. Changes are measured from each asset's own last close.")
+
+# ---------------------------------------------------------------------------
+# Spreads & ratios
+# ---------------------------------------------------------------------------
+with tab_spread:
+    c1, c2 = st.columns([5, 2])
+    picks = c1.multiselect("Built-in spreads & ratios", [d.name for d in mc.DERIVED],
+                           default=["US 10Y − 2Y (bps)", "Copper / Gold", "Ibovespa in USD (IBOV / USDBRL)"],
+                           key="sp_picks")
+    rng_s = c2.segmented_control("Period", list(RANGES), default="3Y", key="sp_rng") or "3Y"
+    with st.expander("Custom: A / B or A − B"):
+        x1, x2, x3 = st.columns([3, 3, 2])
+        ca = x1.selectbox("A", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_NDX"), key="sp_a")
+        cb = x2.selectbox("B", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_SPX"), key="sp_b")
+        cop = x3.radio("Operation", ["ratio", "spread"], horizontal=True, key="sp_op",
+                       format_func=lambda o: "A / B" if o == "ratio" else "A − B")
+        add_custom = st.checkbox("Show custom series", value=False, key="sp_custom")
+
+    series = [d for d in mc.DERIVED if d.name in picks]
+    if add_custom:
+        series.append(mc.Derived(f"{mc.label(ca)} {'/' if cop == 'ratio' else '−'} {mc.label(cb)} (market quotes)",
+                                 ca, cb, cop))
+    need = sorted({x for d in series for x in (d.a, d.b)})
+    if series:
+        quotes = mc.wide(_load(tuple(need), _start(rng_s, latest)), display=False)
+        cols = st.columns(2)
+        for i, d in enumerate(series):
+            if d.a not in quotes or d.b not in quotes:
+                cols[i % 2].info(f"{d.name}: no data in this period.")
+                continue
+            s = mc.derived_series(quotes, d.a, d.b, d.op)
+            if s.empty:
+                cols[i % 2].info(f"{d.name}: no overlapping data in this period.")
+                continue
+            fig = go.Figure(go.Scatter(x=s.index, y=s, line=dict(width=2, color="#2c7fb8"), name=d.name))
+            last = s.iloc[-1]
+            last_txt = f"{last:,.0f}" if abs(last) >= 1000 else (f"{last:,.2f}" if abs(last) >= 1 else f"{last:.4g}")
+            fig.add_hline(y=last, line_dash="dot", line_color="#999",
+                          annotation_text=f"last {last_txt}", annotation_position="top left")
+            _layout(fig, d.name, height=340)
+            fig.update_layout(showlegend=False)
+            cols[i % 2].plotly_chart(fig, width="stretch", key=f"sp-{i}")
+    st.caption("Ratios and spreads use market quotes (e.g. USDBRL as BRL per USD). "
+               "Brazil DI series exist only from the first date in your DI table.")
+
+# ---------------------------------------------------------------------------
+# Correlations
+# ---------------------------------------------------------------------------
+with tab_corr:
+    c1, c2 = st.columns([5, 2])
+    cids = c1.multiselect("Assets", ALL_IDS, default=DEFAULT_CORR, format_func=_fmt_option, key="co_ids")
+    window = c2.segmented_control("Window", ["1M", "3M", "6M", "1Y"], default="3M", key="co_win") or "3M"
+    days = {"1M": 31, "3M": 92, "6M": 183, "1Y": 366}[window]
+    if len(cids) >= 2:
+        raw = mc.wide(_load(tuple(cids), latest - timedelta(days=days + 400)), fill=False)
+        chg = mc.daily_changes(raw)
+        recent = chg.loc[pd.Timestamp(latest - timedelta(days=days)):]
+        corr = recent.corr(min_periods=10)
+        order_ids = [a for a in cids if a in corr.columns]
+        corr = corr.loc[order_ids, order_ids]
+        names = [mc.label(a) for a in corr.columns]
+        fig = go.Figure(go.Heatmap(
+            z=corr.values, x=names, y=names, zmin=-1, zmax=1, colorscale="RdBu", reversescale=False,
+            text=np.round(corr.values, 2), texttemplate="%{text:.2f}", textfont=dict(size=10),
+            hovertemplate="%{y} vs %{x}: %{z:.2f}<extra></extra>",
+        ))
+        _layout(fig, f"Correlation of daily changes — last {window}", height=max(420, 32 * len(cids) + 160))
+        fig.update_layout(yaxis=dict(autorange="reversed"), hovermode="closest")
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Daily changes: log returns for prices, bps/pts for rates, spreads and vol; FX as USD vs "
+                   "currency. Holidays are left out (not carried forward). Asian and US closes differ in time, "
+                   "which lowers same-day correlations between them.")
+
+        st.markdown("##### Rolling correlation")
+        r1, r2, r3 = st.columns([3, 3, 2])
+        pa = r1.selectbox("A", cids, format_func=mc.label, index=0, key="ro_a")
+        pb = r2.selectbox("B", cids, format_func=mc.label, index=min(1, len(cids) - 1), key="ro_b")
+        rwin = r3.segmented_control("Rolling window", ["1M", "3M", "6M"], default="3M", key="ro_win") or "3M"
+        if pa != pb:
+            hist = mc.wide(_load((pa, pb), latest - timedelta(days=5 * 366)), fill=False)
+            hc = mc.daily_changes(hist).dropna()
+            n = {"1M": 21, "3M": 63, "6M": 126}[rwin]
+            rc = hc[pa].rolling(n, min_periods=int(n * 0.8)).corr(hc[pb]).dropna()
+            fig = go.Figure(go.Scatter(x=rc.index, y=rc, line=dict(color="#2c7fb8", width=2), name="corr"))
+            fig.add_hline(y=0, line_color="#666", line_width=1)
+            _layout(fig, f"{mc.label(pa)} vs {mc.label(pb)} — rolling {rwin} correlation (5 years)", height=340)
+            fig.update_layout(showlegend=False, yaxis=dict(range=[-1, 1]))
+            st.plotly_chart(fig, width="stretch")
+    else:
+        st.info("Pick at least two assets.")

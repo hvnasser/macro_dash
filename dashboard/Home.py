@@ -20,6 +20,7 @@ def home():
 
 **Mercados**
 - **Market Monitor** — daily cross-asset snapshot: equities, FX, rates, credit, commodities, crypto, vol
+- **Market Charts** — performance, rankings, spreads & ratios, correlations
 
 **Dados**
 - **Update Data** — download and recalculate everything stored in Supabase
@@ -40,6 +41,7 @@ nav = st.navigation({
     ],
     "Mercados": [
         st.Page("views/market_monitor_page.py", title="Market Monitor", icon="🌎"),
+        st.Page("views/market_charts_page.py", title="Market Charts", icon="📊"),
     ],
     "Dados": [
         st.Page("views/update_data_page.py", title="Update Data", icon="🔄"),
