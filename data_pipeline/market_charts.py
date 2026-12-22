@@ -41,6 +41,10 @@ DERIVED = [
     Derived("High yield / IG bonds (HYG/LQD)", "CR_US_HYG", "CR_US_LQD", "ratio"),
     Derived("Semis / S&P 500 (SMH/SPX)", "EQ_US_SMH", "EQ_US_SPX", "ratio"),
     Derived("Ibovespa in USD (IBOV / USDBRL)", "EQ_BR_IBOV", "FX_BR_USDBRL", "ratio"),
+    Derived("Momentum vs market (MTUM / S&P 500)", "EQ_ST_MTUM", "EQ_US_SPX", "ratio"),
+    Derived("Value vs growth (IWD / IWF)", "EQ_ST_IWD", "EQ_ST_IWF", "ratio"),
+    Derived("Breadth: equal vs cap weight (RSP / S&P 500)", "EQ_ST_RSP", "EQ_US_SPX", "ratio"),
+    Derived("Risk-on/off: high beta vs min vol (SPHB / USMV)", "EQ_ST_SPHB", "EQ_ST_USMV", "ratio"),
     Derived("Gold / Silver", "CM_GOLD", "CM_SILVER", "ratio"),
 ]
 

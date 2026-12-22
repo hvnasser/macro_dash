@@ -160,27 +160,58 @@ with tab_rank:
 # ---------------------------------------------------------------------------
 # Spreads & ratios
 # ---------------------------------------------------------------------------
+if "custom_derived" not in st.session_state:
+    st.session_state.custom_derived = []          # [{"name", "a", "b", "op"}]
+if "sp_picks" not in st.session_state:
+    st.session_state.sp_picks = ["US 10Y − 2Y (bps)", "Copper / Gold", "Ibovespa in USD (IBOV / USDBRL)"]
+
+
+def _add_custom():
+    a, b, op = st.session_state.new_a, st.session_state.new_b, st.session_state.new_op
+    if a == b:
+        st.session_state.custom_msg = "Pick two different assets."
+        return
+    name = f"{mc.label(a)} {'/' if op == 'ratio' else '−'} {mc.label(b)}"
+    if any(c["name"] == name for c in st.session_state.custom_derived):
+        st.session_state.custom_msg = f"“{name}” already exists."
+        return
+    st.session_state.custom_derived.append({"name": name, "a": a, "b": b, "op": op})
+    st.session_state.sp_picks = [*st.session_state.sp_picks, name]
+    st.session_state.custom_msg = f"Added “{name}”."
+
+
+def _remove_custom(name: str):
+    st.session_state.custom_derived = [c for c in st.session_state.custom_derived if c["name"] != name]
+    st.session_state.sp_picks = [p for p in st.session_state.sp_picks if p != name]
+
+
 with tab_spread:
+    customs = {c["name"]: mc.Derived(c["name"], c["a"], c["b"], c["op"]) for c in st.session_state.custom_derived}
     c1, c2 = st.columns([5, 2])
-    picks = c1.multiselect("Built-in spreads & ratios", [d.name for d in mc.DERIVED],
-                           default=["US 10Y − 2Y (bps)", "Copper / Gold", "Ibovespa in USD (IBOV / USDBRL)"],
+    picks = c1.multiselect("Spreads & ratios to show", [d.name for d in mc.DERIVED] + list(customs),
                            key="sp_picks")
     rng_s = c2.segmented_control("Period", list(RANGES), default="3Y", key="sp_rng") or "3Y"
-    with st.expander("Custom: A / B or A − B"):
-        x1, x2, x3 = st.columns([3, 3, 2])
-        ca = x1.selectbox("A", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_NDX"), key="sp_a")
-        cb = x2.selectbox("B", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_SPX"), key="sp_b")
-        cop = x3.radio("Operation", ["ratio", "spread"], horizontal=True, key="sp_op",
-                       format_func=lambda o: "A / B" if o == "ratio" else "A − B")
-        add_custom = st.checkbox("Show custom series", value=False, key="sp_custom")
+    with st.expander("➕ Create your own ratio or spread from any asset", expanded=not customs):
+        with st.form("new_ratio"):
+            x1, x2, x3 = st.columns([3, 3, 2])
+            x1.selectbox("A", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_NDX"), key="new_a")
+            x2.selectbox("B", ALL_IDS, format_func=_fmt_option, index=ALL_IDS.index("EQ_US_SPX"), key="new_b")
+            x3.radio("Operation", ["ratio", "spread"], horizontal=True, key="new_op",
+                     format_func=lambda o: "A / B" if o == "ratio" else "A − B")
+            st.form_submit_button("Add", type="primary", on_click=_add_custom)
+        if msg := st.session_state.pop("custom_msg", None):
+            st.caption(msg)
+        for name in customs:
+            r1, r2 = st.columns([6, 1])
+            r1.markdown(f"• {name}")
+            r2.button("Remove", key=f"rm-{name}", on_click=_remove_custom, args=(name,))
+        st.caption("Custom series stay while the app is open (they are not saved to the database).")
 
-    series = [d for d in mc.DERIVED if d.name in picks]
-    if add_custom:
-        series.append(mc.Derived(f"{mc.label(ca)} {'/' if cop == 'ratio' else '−'} {mc.label(cb)} (market quotes)",
-                                 ca, cb, cop))
+    by_name = {**{d.name: d for d in mc.DERIVED}, **customs}
+    series = [by_name[p] for p in picks if p in by_name]
     need = sorted({x for d in series for x in (d.a, d.b)})
     if series:
-        quotes = mc.wide(_load(tuple(need), _start(rng_s, latest)), display=False)
+        quotes = mc.wide(_load(tuple(need), _start(rng_s, latest)), "adj_close", display=False)
         cols = st.columns(2)
         for i, d in enumerate(series):
             if d.a not in quotes or d.b not in quotes:
@@ -198,16 +229,39 @@ with tab_spread:
             _layout(fig, d.name, height=340)
             fig.update_layout(showlegend=False)
             cols[i % 2].plotly_chart(fig, width="stretch", key=f"sp-{i}")
-    st.caption("Ratios and spreads use market quotes (e.g. USDBRL as BRL per USD). "
+    st.caption("Ratios and spreads use market quotes (e.g. USDBRL as BRL per USD), with ETFs "
+               "dividend-adjusted so factor ratios are total-return. "
                "Brazil DI series exist only from the first date in your DI table.")
 
 # ---------------------------------------------------------------------------
 # Correlations
 # ---------------------------------------------------------------------------
+GROUPS: dict[str, list[str]] = {}
+for _a in markets.ASSETS:
+    GROUPS.setdefault(f"{_a.asset_class} › {_a.subclass}", []).append(_a.asset_id)
+if "co_ids" not in st.session_state:
+    st.session_state.co_ids = list(DEFAULT_CORR)
+
+
+def _co_add_group():
+    add = [a for a in GROUPS[st.session_state.co_group] if a not in st.session_state.co_ids]
+    st.session_state.co_ids = [*st.session_state.co_ids, *add]
+
+
+def _co_set(ids: list[str]):
+    st.session_state.co_ids = list(ids)
+
+
 with tab_corr:
     c1, c2 = st.columns([5, 2])
-    cids = c1.multiselect("Assets", ALL_IDS, default=DEFAULT_CORR, format_func=_fmt_option, key="co_ids")
+    cids = c1.multiselect("Assets (add or remove any)", ALL_IDS, format_func=_fmt_option, key="co_ids")
     window = c2.segmented_control("Window", ["1M", "3M", "6M", "1Y"], default="3M", key="co_win") or "3M"
+    g1, g2, g3, g4 = st.columns([3, 1, 1, 1])
+    g1.selectbox("Add a whole group", list(GROUPS), key="co_group",
+                 format_func=lambda g: f"{g}  ({len(GROUPS[g])})", label_visibility="collapsed")
+    g2.button("Add group", on_click=_co_add_group, width="stretch")
+    g3.button("Default set", on_click=_co_set, args=(DEFAULT_CORR,), width="stretch")
+    g4.button("Clear", on_click=_co_set, args=([],), width="stretch")
     days = {"1M": 31, "3M": 92, "6M": 183, "1Y": 366}[window]
     if len(cids) >= 2:
         raw = mc.wide(_load(tuple(cids), latest - timedelta(days=days + 400)), fill=False)

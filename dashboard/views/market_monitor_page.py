@@ -175,11 +175,11 @@ st.divider()
 
 
 order = {a.asset_id: i for i, a in enumerate(markets.ASSETS)}
-EQ_SECTOR_SUBCLASSES = {"Sector ETF", "Thematic ETF"}
+EQ_SECTOR_SUBCLASSES = {"Sector ETF", "Thematic ETF", "Strategy ETF"}
 SECTIONS = [
     ("Equity — indices, country & global ETFs",
      lambda t: (t["Class"] == "Equity") & ~t["Subclass"].isin(EQ_SECTOR_SUBCLASSES)),
-    ("Equity — US sectors & themes",
+    ("Equity — US sectors, themes & strategies",
      lambda t: (t["Class"] == "Equity") & t["Subclass"].isin(EQ_SECTOR_SUBCLASSES)),
     *[(cls, lambda t, c=cls: t["Class"] == c) for cls in CLASS_ORDER if cls != "Equity"],
 ]
