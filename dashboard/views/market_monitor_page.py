@@ -2,6 +2,7 @@
 Market Monitor — daily cross-asset snapshot
 """
 
+import html
 import os
 import sys
 from datetime import date, timedelta
@@ -119,6 +120,59 @@ COLUMN_CONFIG = {
         help="Market convention for pairs shown inverted (e.g. EURUSD for the USDEUR row)."),
     "Last date": st.column_config.TextColumn(help="Date of the last real price, shown when it is stale."),
 }
+
+def _fmt_move(v: float, kind: str) -> str:
+    if pd.isna(v):
+        return "–"
+    return {"pct": f"{v:+.2f}%", "bps": f"{v:+.0f} bps", "pts": f"{v:+.2f} pts"}[kind]
+
+
+def _tile_colour(z: float) -> tuple[str, str]:
+    """Background and text colour for a z-score: green up, red down, capped at ±3σ."""
+    if pd.isna(z):
+        return "#e0e0e0", "#555"
+    if abs(z) < 0.05:
+        return "#eeeeee", "#1a1a1a"
+    t = min(abs(z), 3) / 3
+    base = (26, 152, 80) if z > 0 else (215, 48, 39)
+    rgb = tuple(round(255 + (c - 255) * (0.12 + 0.88 * t)) for c in base)
+    return f"rgb{rgb}", ("#fff" if t > 0.55 else "#1a1a1a")
+
+
+def render_heatmap(df: pd.DataFrame) -> None:
+    """Tiles ordered by z 1D (most positive first): z large, the 1D move small."""
+    tiles = []
+    for r in df.sort_values("z 1D", ascending=False, na_position="last").to_dict("records"):
+        bg, fg = _tile_colour(r["z 1D"])
+        z = "–" if pd.isna(r["z 1D"]) else ("0.0" if abs(r["z 1D"]) < 0.05 else f"{r['z 1D']:+.1f}")
+        tip = html.escape(f"{r['Asset']} · {r['Class']} / {r['Subclass']} · last {_fmt_level(r['Last'])}"
+                          + (f" · stale since {r['Last date']}" if r["stale"] else ""))
+        tiles.append(
+            f'<div class="mm-tile" title="{tip}" style="background:{bg};color:{fg};'
+            f'{"opacity:0.45;" if r["stale"] else ""}">'
+            f'<div class="mm-name">{html.escape(r["Asset"])}</div>'
+            f'<div class="mm-z">{z}</div>'
+            f'<div class="mm-move">{_fmt_move(r["1D"], r["kind"])}</div></div>'
+        )
+    st.markdown(
+        "<style>"
+        ".mm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:4px;margin-bottom:8px}"
+        ".mm-tile{border-radius:6px;padding:6px 7px;line-height:1.15;min-height:64px}"
+        ".mm-name{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+        ".mm-z{font-size:20px;font-weight:700}"
+        ".mm-move{font-size:11px;opacity:0.9}"
+        "</style>"
+        f'<div class="mm-grid">{"".join(tiles)}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+st.subheader("1D z-score heatmap")
+st.caption("All assets ordered by today's z-score (largest positive first). Large number = z; "
+           "small = the 1D move. Colour saturates at ±3σ; faded = stale price. Hover for details.")
+render_heatmap(table)
+st.divider()
+
 
 order = {a.asset_id: i for i, a in enumerate(markets.ASSETS)}
 for cls in [c for c in CLASS_ORDER if c in set(table["Class"])]:
