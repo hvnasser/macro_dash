@@ -18,6 +18,7 @@ st.set_page_config(page_title="Market Monitor", layout="wide")
 
 CLASS_ORDER = ["Equity", "FX", "Rates", "Credit", "Commodity", "Others"]
 CHANGE_COLS = list(PERIODS)
+Z_COLS = [f"z {p}" for p in PERIODS]
 UP, DOWN = "#1a9850", "#d73027"
 
 
@@ -67,7 +68,8 @@ st.caption(
     "**pts** for VIX/VVIX/MOVE · ETF returns include dividends · "
     "**FX shown as USD vs currency (+ = stronger USD)**; crosses without USD as quoted · "
     "Each asset is measured from its own last close (a holiday shows its last real move) · "
-    "z 1D = the latest move in standard deviations of the last year · "
+    "z = the move in standard deviations implied by the last year's daily volatility over that period "
+    "(|z| ≥ 2 highlighted); tables are sorted by z 1D — click a header to re-sort · "
     "gray = price older than its source normally lags (FRED publishes 1–2 days late)."
 )
 
@@ -89,7 +91,7 @@ def _style(df: pd.DataFrame, kinds: pd.Series, stale: pd.Series):
         if len(rows):
             sty = sty.format(fmt, subset=pd.IndexSlice[rows, CHANGE_COLS], na_rep="–")
     sty = sty.format(_fmt_level, subset=["Last"])
-    sty = sty.format("{:+.1f}", subset=["z 1D"], na_rep="–")
+    sty = sty.format("{:+.1f}", subset=Z_COLS, na_rep="–")
 
     def colour(v):
         if pd.isna(v) or v == 0:
@@ -101,13 +103,14 @@ def _style(df: pd.DataFrame, kinds: pd.Series, stale: pd.Series):
             return ""
         return f"background-color: {'rgba(26,152,80,0.18)' if v > 0 else 'rgba(215,48,39,0.18)'}; font-weight: 600"
 
-    sty = sty.map(colour, subset=CHANGE_COLS).map(zcolour, subset=["z 1D"])
+    sty = sty.map(colour, subset=CHANGE_COLS).map(zcolour, subset=Z_COLS)
     sty = sty.apply(lambda r: ["color: #9e9e9e" if stale[r.name] else "" for _ in r], axis=1)
     return sty
 
 
 COLUMN_CONFIG = {
     "Asset": st.column_config.TextColumn(width="medium"),
+    **{z: st.column_config.NumberColumn(width="small") for z in Z_COLS},
     "52w range": st.column_config.ProgressColumn(
         "52w range", min_value=0, max_value=100, format="%.0f%%", color="#5b8def",
         help="Where the latest price sits between the 1-year low (0%) and high (100%)."),
@@ -121,9 +124,10 @@ order = {a.asset_id: i for i, a in enumerate(markets.ASSETS)}
 for cls in [c for c in CLASS_ORDER if c in set(table["Class"])]:
     sub = table[table["Class"] == cls].copy()
     sub["_o"] = sub["asset_id"].map(order)
-    sub = sub.sort_values("_o").reset_index(drop=True)
+    # Default order: biggest positive 1D surprise first (click any header to re-sort)
+    sub = sub.sort_values(["z 1D", "_o"], ascending=[False, True], na_position="last").reset_index(drop=True)
     stale = sub["stale"].astype(bool)
-    view = sub[["Asset", "Subclass", "Country", "Last", "Market quote", *CHANGE_COLS, "z 1D",
+    view = sub[["Asset", "Subclass", "Country", "Last", "Market quote", *CHANGE_COLS, *Z_COLS,
                 "52w range", "Trend 3M", "Last date"]].copy()
     view["Last date"] = [str(d) if s_ else " " for d, s_ in zip(view["Last date"], stale)]
     if sub["Market quote"].notna().any():

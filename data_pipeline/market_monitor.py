@@ -12,6 +12,8 @@ Changes   % for prices · bps for Rates and Credit spreads (%-quoted) ·
           ETFs use the dividend-adjusted close for returns (total return).
           Look-backs are calendar-based (1W = 7 days, 1M, 3M, 1Y); YTD is vs the
           last price of the previous year.
+z-scores  For each period: the move / (daily std over the last year × √n), n =
+          number of observations in the period (log returns for prices).
 
 MISSING PRICES (monitor rule)
 -----------------------------
@@ -82,19 +84,22 @@ def monitor_table(long: pd.DataFrame, asof: pd.Timestamp | None = None) -> pd.Da
         row = {"asset_id": aid, "Asset": display_name(a), "Class": a.asset_class, "Subclass": a.subclass,
                "Country": a.country, "Region": a.region, "Last": last,
                "Market quote": g["close"].iloc[-1] if inv else np.nan, "kind": kind}
-        for label, back in PERIODS.items():
-            if back is None:
-                base = series.iloc[-2] if len(series) > 1 else np.nan
-            elif back == "ytd":
-                base = series.asof(pd.Timestamp(asof.year - 1, 12, 31))
-            else:
-                target = ref - back
-                base = series.asof(target) if target >= series.index[0] else np.nan
-            row[label] = _change(kind, base, series.iloc[-1])
-
         daily = (np.log(series).diff() * 100) if kind == "pct" else series.diff() * (100 if kind == "bps" else 1)
         sd = daily.iloc[-253:-1].std()
-        row["z 1D"] = daily.iloc[-1] / sd if sd and pd.notna(sd) and pd.notna(daily.iloc[-1]) else np.nan
+        now = series.iloc[-1]
+        for label, back in PERIODS.items():
+            if back is None:
+                base_date = series.index[-2] if len(series) > 1 else None
+            else:
+                target = pd.Timestamp(asof.year - 1, 12, 31) if back == "ytd" else ref - back
+                before = series.index[series.index <= target]
+                base_date = before[-1] if len(before) else None
+            base = series.loc[base_date] if base_date is not None else np.nan
+            row[label] = _change(kind, base, now)
+            # z: the move vs what 1y of daily volatility implies over the same number of observations
+            n = int((series.index > base_date).sum()) if base_date is not None else 0
+            move = (np.log(now / base) * 100 if kind == "pct" else row[label]) if n else np.nan
+            row[f"z {label}"] = move / (sd * np.sqrt(n)) if n and sd and pd.notna(sd) and pd.notna(move) else np.nan
 
         yr = level.loc[ref - pd.DateOffset(years=1):]
         lo, hi = yr.min(), yr.max()
