@@ -175,8 +175,20 @@ st.divider()
 
 
 order = {a.asset_id: i for i, a in enumerate(markets.ASSETS)}
-for cls in [c for c in CLASS_ORDER if c in set(table["Class"])]:
-    sub = table[table["Class"] == cls].copy()
+EQ_SECTOR_SUBCLASSES = {"Sector ETF", "Thematic ETF"}
+SECTIONS = [
+    ("Equity — indices, country & global ETFs",
+     lambda t: (t["Class"] == "Equity") & ~t["Subclass"].isin(EQ_SECTOR_SUBCLASSES)),
+    ("Equity — US sectors & themes",
+     lambda t: (t["Class"] == "Equity") & t["Subclass"].isin(EQ_SECTOR_SUBCLASSES)),
+    *[(cls, lambda t, c=cls: t["Class"] == c) for cls in CLASS_ORDER if cls != "Equity"],
+]
+
+st.caption("Click a section to expand it.")
+for title, pick in SECTIONS:
+    sub = table[pick(table)].copy()
+    if sub.empty:
+        continue
     sub["_o"] = sub["asset_id"].map(order)
     # Default order: biggest positive 1D surprise first (click any header to re-sort)
     sub = sub.sort_values(["z 1D", "_o"], ascending=[False, True], na_position="last").reset_index(drop=True)
@@ -191,9 +203,9 @@ for cls in [c for c in CLASS_ORDER if c in set(table["Class"])]:
     if not stale.any():
         view = view.drop(columns=["Last date"])
 
-    st.subheader(f"{cls}  ·  {len(sub)}")
-    st.dataframe(
-        _style(view, sub["kind"], stale),
-        hide_index=True, width="stretch", column_config=COLUMN_CONFIG, placeholder="–",
-        height=min(38 + 35 * len(view), 38 + 35 * 30),
-    )
+    with st.expander(f"**{title}**  ·  {len(sub)}", expanded=False):
+        st.dataframe(
+            _style(view, sub["kind"], stale),
+            hide_index=True, width="stretch", column_config=COLUMN_CONFIG, placeholder="–",
+            height=min(38 + 35 * len(view), 38 + 35 * 30),
+        )
