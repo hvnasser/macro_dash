@@ -10,3 +10,9 @@ import streamlit as st
 @st.cache_resource
 def live_store() -> dict:
     return {"quotes": None, "trade_date": None, "fetched_at": None, "overrides": {}}
+
+
+@st.cache_resource
+def market_live_store() -> dict:
+    """Intraday market quotes for the Market Monitor: {quotes, fetched_at}."""
+    return {"quotes": None, "fetched_at": None}

@@ -5,14 +5,16 @@ Market Monitor — daily cross-asset snapshot
 import html
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from data_pipeline import markets
+from dashboard.live_store import live_store, market_live_store
+from data_pipeline import market_live, markets
+from data_pipeline.di_live import build_live_curve, quote_time
 from data_pipeline.market_monitor import PERIODS, monitor_table
 
 st.set_page_config(page_title="Market Monitor", layout="wide")
@@ -44,17 +46,54 @@ if latest is None:
 # Sidebar
 # ---------------------------------------------------------------------------
 st.sidebar.header("Market Monitor")
-asof = st.sidebar.date_input("As of", value=latest, max_value=latest)
+mode = st.sidebar.radio("Prices", ["Daily close", "Intraday"], horizontal=True,
+                        help="Intraday: delayed Yahoo quotes (+ live DI from the DI page), fetched only when you "
+                             "click the button, kept in memory and never saved.")
+intraday = mode == "Intraday"
+today = datetime.now(markets.BRT).date()
+if intraday:
+    asof = today
+    st.sidebar.caption(f"As of **today ({today:%d/%m/%Y})**")
+else:
+    asof = st.sidebar.date_input("As of", value=latest, max_value=latest)
 classes = st.sidebar.multiselect("Class", CLASS_ORDER, default=CLASS_ORDER)
 regions = sorted({a.region for a in markets.ASSETS})
 region_sel = st.sidebar.multiselect("Region", regions, default=regions)
 search = st.sidebar.text_input("Search", placeholder="e.g. BRL, gold, XL")
 
+mstore = market_live_store()
+quote_times: dict[str, datetime] = {}
 long = _load(asof - timedelta(days=420))
+if intraday:
+    c1, c2 = st.columns([1, 3])
+    if c1.button("🔄 Update intraday prices", type="primary"):
+        with st.spinner("Fetching intraday quotes from Yahoo…"):
+            q, fetched = market_live.fetch_intraday()
+        mstore["quotes"], mstore["fetched_at"] = q, fetched
+    if mstore["quotes"] is None:
+        st.title("Market Monitor")
+        st.info("Click **🔄 Update intraday prices** to fetch delayed quotes. Nothing is saved to the database.")
+        st.stop()
+    quotes = mstore["quotes"]
+    di = live_store()
+    if di["quotes"] is not None and di["trade_date"] == today:
+        curve = build_live_curve(di["quotes"], di["trade_date"], di["overrides"])
+        quotes = pd.concat([quotes, market_live.di_rates(curve, quote_time(di["fetched_at"]))], ignore_index=True)
+        di_note = f"Brazil DI from the DI page's live snapshot (~{quote_time(di['fetched_at']):%H:%M})."
+    else:
+        di_note = "Brazil DI: no live snapshot today — update it on the DI Curve page to include it."
+    long, _ = market_live.with_live(long, quotes, today)
+    quote_times = {r.asset_id: r.quote_time for r in quotes.itertuples() if r.quote_time.date() == today}
+    c2.caption(f"Quotes fetched at **{mstore['fetched_at']:%H:%M:%S} BRT** · {len(quote_times)} assets with a "
+               f"quote from today · delays vary by exchange (US ~real time, futures and most non-US 10–20 min) "
+               f"· each asset's quote time is in the **Time** column · {di_note} "
+               "FRED series (US 2Y, credit OAS) have no intraday price.")
+
 table = monitor_table(long, pd.Timestamp(asof))
 if table.empty:
     st.warning("No prices for this date range.")
     st.stop()
+table["Time"] = table["asset_id"].map(lambda a: f"{quote_times[a]:%H:%M}" if a in quote_times else None)
 
 table = table[table["Class"].isin(classes) & table["Region"].isin(region_sel)]
 if search:
@@ -65,7 +104,7 @@ if search:
 # ---------------------------------------------------------------------------
 st.title("Market Monitor")
 st.caption(
-    f"As of **{asof:%d/%m/%Y}** · Changes in **%** for prices, **bps** for rates and credit spreads, "
+    f"As of **{asof:%d/%m/%Y}**{' — **intraday**' if intraday else ''} · Changes in **%** for prices, **bps** for rates and credit spreads, "
     "**pts** for VIX/VVIX/MOVE · ETF returns include dividends · "
     "**FX shown as USD vs currency (+ = stronger USD)**; crosses without USD as quoted · "
     "Each asset is measured from its own last close (a holiday shows its last real move) · "
@@ -146,6 +185,7 @@ def render_heatmap(df: pd.DataFrame) -> None:
         bg, fg = _tile_colour(r["z 1D"])
         z = "–" if pd.isna(r["z 1D"]) else ("0.0" if abs(r["z 1D"]) < 0.05 else f"{r['z 1D']:+.1f}")
         tip = html.escape(f"{r['Asset']} · {r['Class']} / {r['Subclass']} · last {_fmt_level(r['Last'])}"
+                          + (f" at {r['Time']} BRT" if r.get("Time") else "")
                           + (f" · stale since {r['Last date']}" if r["stale"] else ""))
         tiles.append(
             f'<div class="mm-tile" title="{tip}" style="background:{bg};color:{fg};'
@@ -168,9 +208,13 @@ def render_heatmap(df: pd.DataFrame) -> None:
 
 
 st.subheader("1D z-score heatmap")
-st.caption("All assets ordered by today's z-score (largest positive first). Large number = z; "
-           "small = the 1D move. Colour saturates at ±3σ; faded = stale price. Hover for details.")
-render_heatmap(table)
+current = (table["asset_id"].isin(quote_times) if intraday
+           else table["Last date"] == asof)
+st.caption(("Assets with an intraday quote from today" if intraday else f"Assets with a close on {asof:%d/%m/%Y}")
+           + f" ({int(current.sum())} of {len(table)}; the rest are only in the tables), ordered by z 1D "
+           "(largest positive first). Large number = z; small = the 1D move. Colour saturates at ±3σ. "
+           "Hover for details.")
+render_heatmap(table[current])
 st.divider()
 
 
@@ -193,8 +237,10 @@ for title, pick in SECTIONS:
     # Default order: biggest positive 1D surprise first (click any header to re-sort)
     sub = sub.sort_values(["z 1D", "_o"], ascending=[False, True], na_position="last").reset_index(drop=True)
     stale = sub["stale"].astype(bool)
-    view = sub[["Asset", "Subclass", "Country", "Last", "Market quote", *CHANGE_COLS, *Z_COLS,
+    view = sub[["Asset", "Subclass", "Country", "Last", "Time", "Market quote", *CHANGE_COLS, *Z_COLS,
                 "52w range", "Trend 3M", "Last date"]].copy()
+    if not intraday:
+        view = view.drop(columns=["Time"])
     view["Last date"] = [str(d) if s_ else " " for d, s_ in zip(view["Last date"], stale)]
     if sub["Market quote"].notna().any():
         view["Market quote"] = [_fmt_level(v) for v in view["Market quote"]]
