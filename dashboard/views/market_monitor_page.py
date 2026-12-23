@@ -87,7 +87,8 @@ if intraday:
     c2.caption(f"Quotes fetched at **{mstore['fetched_at']:%H:%M:%S} BRT** · {len(quote_times)} assets with a "
                f"quote from today · delays vary by exchange (US ~real time, futures and most non-US 10–20 min) "
                f"· each asset's quote time is in the **Time** column · {di_note} "
-               "FRED series (US 2Y, credit OAS) have no intraday price.")
+               "FRED series (US 2Y, credit OAS) have no intraday price; USDCLP and USDCOP stay on their "
+               "daily close (Yahoo's intraday feed for them is unreliable).")
 
 table = monitor_table(long, pd.Timestamp(asof))
 if table.empty:

@@ -27,11 +27,16 @@ import pandas as pd
 from data_pipeline.markets import ASSETS, BRT, Asset, _flat_forward
 
 
+# Yahoo's intraday feed for these is too unreliable (frequent bad prints); they keep
+# their last daily close in intraday mode.
+NO_INTRADAY = {"FX_CL_USDCLP", "FX_CO_USDCOP"}
+
+
 def fetch_intraday(assets: list[Asset] | None = None, chunk: int = 40) -> tuple[pd.DataFrame, datetime]:
     """Returns (quotes[asset_id, price, quote_time (BRT)], fetched_at)."""
     import yfinance as yf
 
-    assets = [a for a in (assets or ASSETS) if a.source == "yahoo"]
+    assets = [a for a in (assets or ASSETS) if a.source == "yahoo" and a.asset_id not in NO_INTRADAY]
     fetched_at = datetime.now(BRT)
     rows = []
     for i in range(0, len(assets), chunk):
