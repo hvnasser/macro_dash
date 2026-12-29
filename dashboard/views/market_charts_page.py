@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from data_pipeline import markets
 from data_pipeline import market_charts as mc
+from data_pipeline import portfolio as pf
 from data_pipeline.market_monitor import PERIODS, change_kind, monitor_table
 
 st.set_page_config(page_title="Market Charts", layout="wide")
@@ -71,7 +72,8 @@ st.title("Market Charts")
 st.caption(f"Data up to **{latest:%d/%m/%Y}** · FX shown as USD vs currency (+ = stronger USD) · "
            "ETF performance includes dividends · holidays carried forward up to 5 weekdays.")
 
-tab_perf, tab_rank, tab_spread, tab_corr = st.tabs(["Performance", "Rankings", "Spreads & ratios", "Correlations"])
+tab_perf, tab_rank, tab_spread, tab_corr, tab_pf = st.tabs(
+    ["Performance", "Rankings", "Spreads & ratios", "Correlations", "Portfolio"])
 
 # ---------------------------------------------------------------------------
 # Performance
@@ -300,3 +302,149 @@ with tab_corr:
             st.plotly_chart(fig, width="stretch")
     else:
         st.info("Pick at least two assets.")
+
+# ---------------------------------------------------------------------------
+# Portfolio
+# ---------------------------------------------------------------------------
+PF_IDS = [a for a in ALL_IDS if change_kind(markets.BY_ID[a]) == "pct"]   # investable (price) assets
+PF_LABEL = {a: _fmt_option(a) for a in PF_IDS}
+PF_ID = {v: k for k, v in PF_LABEL.items()}
+PRESETS = {
+    "Equity 60 / IG credit 40": {"EQ_US_SPX": 60, "CR_US_LQD": 40},
+    "Momentum vs market (long MTUM, short S&P 500)": {"EQ_ST_MTUM": 100, "EQ_US_SPX": -100},
+    "Value vs growth (long IWD, short IWF)": {"EQ_ST_IWD": 100, "EQ_ST_IWF": -100},
+    "Global macro mix": {"EQ_US_SPX": 30, "EQ_EM_EEM": 15, "CR_US_LQD": 25, "CM_GOLD": 15, "EQ_ST_DBMF": 15},
+    "Brazil: long Ibovespa, short BRL (long USDBRL)": {"EQ_BR_IBOV": 100, "FX_BR_USDBRL": 50},
+}
+
+
+def _pf_frame(w: dict) -> pd.DataFrame:
+    return pd.DataFrame({"Asset": [PF_LABEL[a] for a in w], "Weight %": [float(v) for v in w.values()]})
+
+
+if "pf_rows" not in st.session_state:
+    st.session_state.pf_rows = _pf_frame(PRESETS["Equity 60 / IG credit 40"])
+    st.session_state.pf_ver = 0
+
+
+def _load_preset():
+    st.session_state.pf_rows = _pf_frame(PRESETS[st.session_state.pf_preset])
+    st.session_state.pf_ver += 1          # new editor key → shows the preset
+
+
+with tab_pf:
+    st.caption("Build a portfolio from any price asset: **+ = long, − = short**, weights in % of NAV. "
+               "Whatever is not invested (incl. short proceeds) is cash at 0%, so Sharpe uses rf = 0. "
+               "ETFs are total return; FX is spot only (no carry), direction USD vs currency "
+               "(long USDBRL = long USD / short BRL). Yields, credit spreads and vol indices are levels, "
+               "not investable, so they are not offered.")
+    p1, p2 = st.columns([4, 1])
+    p1.selectbox("Start from an example", list(PRESETS), key="pf_preset")
+    p2.button("Load example", on_click=_load_preset, width="stretch")
+
+    e1, e2 = st.columns([3, 2])
+    with e1:
+        edited = st.data_editor(
+            st.session_state.pf_rows, num_rows="dynamic", hide_index=True, width="stretch",
+            key=f"pf_editor_{st.session_state.pf_ver}",
+            column_config={
+                "Asset": st.column_config.SelectboxColumn("Asset", options=list(PF_ID), required=True, width="large"),
+                "Weight %": st.column_config.NumberColumn("Weight %", format="%+.1f", step=5.0, required=True,
+                                                          help="+ long, − short, in % of NAV"),
+            },
+        )
+    with e2:
+        rng_p = st.segmented_control("Period", list(RANGES), default="5Y", key="pf_rng") or "5Y"
+        reb = st.radio("Rebalancing", ["monthly", "daily", "none"], horizontal=True, key="pf_reb",
+                       format_func={"monthly": "Monthly", "daily": "Daily", "none": "Buy & hold"}.get,
+                       help="Monthly: back to target weights on the first business day of each month. "
+                            "Buy & hold: weights drift from the start.")
+        bench_lbl = st.selectbox("Benchmark", ["None", *PF_ID], index=1 + list(PF_ID).index(PF_LABEL["EQ_US_SPX"]),
+                                 key="pf_bench")
+
+    rows = edited.dropna(subset=["Asset", "Weight %"])
+    rows = rows[rows["Weight %"] != 0]
+    weights: dict[str, float] = {}
+    for r in rows.itertuples():
+        weights[PF_ID[r.Asset]] = weights.get(PF_ID[r.Asset], 0) + r[2] / 100
+    bench = None if bench_lbl == "None" else PF_ID[bench_lbl]
+
+    if not weights:
+        st.info("Add at least one asset with a non-zero weight.")
+    else:
+        gross, net = sum(abs(v) for v in weights.values()), sum(weights.values())
+        with e2:
+            st.caption(f"Gross exposure **{gross:.0%}** · net **{net:+.0%}** · cash **{1 - net:+.0%}**")
+        need = tuple(sorted(set(weights) | ({bench} if bench else set())))
+        prices = mc.wide(_load(need, _start(rng_p, latest)), "adj_close")
+        missing = [a for a in weights if a not in prices or prices[a].dropna().empty]
+        if missing:
+            st.warning("No prices in this period for: " + ", ".join(mc.label(a) for a in missing))
+        else:
+            firsts = {a: prices[a].first_valid_index() for a in weights}
+            start_eff = max(firsts.values())
+            if start_eff > prices.index[0] + pd.Timedelta(days=7):
+                late = max(firsts, key=firsts.get)
+                st.info(f"Backtest starts on **{start_eff:%d/%m/%Y}**, the first date with prices for every asset "
+                        f"(limited by {mc.label(late)}).")
+            res = pf.backtest(prices.loc[start_eff:], weights, reb)
+            bret = None
+            if bench:
+                bp = prices[bench].loc[res.index[0]:].ffill()
+                bret = bp.pct_change()
+            m = pf.metrics(res, bret)
+
+            # NAV chart
+            fig = go.Figure(go.Scatter(x=res.index, y=res["nav"], name="Portfolio", line=dict(color="#2c7fb8", width=2.5)))
+            if bench:
+                bnav = bp / bp.iloc[0] * 100
+                fig.add_trace(go.Scatter(x=bnav.index, y=bnav, name=mc.label(bench),
+                                         line=dict(color="#999", width=1.5, dash="dot")))
+            _layout(fig, f"Portfolio NAV (start = 100) — {m['Total return'] * 100:+.1f}% total, "
+                         f"{m['Annualized return (CAGR)'] * 100:+.1f}% a year", height=440)
+            st.plotly_chart(fig, width="stretch", key="pf_nav")
+
+            # Key numbers
+            k = st.columns(6)
+            for col, (lab, key) in zip(k, [("CAGR", "Annualized return (CAGR)"), ("Volatility", "Annualized volatility"),
+                                            ("Sharpe", "Sharpe (rf = 0)"), ("Max drawdown", "Max drawdown"),
+                                            ("Max DD 12M", "Max drawdown, last 12M"),
+                                            ("Longest under water", "Longest time under water (days)")]):
+                val = pf.fmt_metric(key, m[key]) + (" days" if "days" in key else "")
+                col.metric(lab, val)
+
+            d1, d2 = st.columns([3, 2])
+            with d1:
+                dd = pf.drawdown(res["nav"]) * 100
+                fig = go.Figure(go.Scatter(x=dd.index, y=dd, fill="tozeroy", line=dict(color="#d73027", width=1),
+                                           name="Drawdown"))
+                if bench:
+                    bdd = pf.drawdown(bnav) * 100
+                    fig.add_trace(go.Scatter(x=bdd.index, y=bdd, line=dict(color="#999", width=1, dash="dot"),
+                                             name=mc.label(bench)))
+                _layout(fig, "Drawdown from previous high (%) — the time under water", height=320)
+                st.plotly_chart(fig, width="stretch", key="pf_dd")
+
+                contrib = res.filter(like="contrib_").sum().rename(lambda c: mc.label(c[8:])).sort_values()
+                fig = go.Figure(go.Bar(x=contrib.values, y=contrib.index, orientation="h",
+                                       marker_color=[UP if v > 0 else DOWN for v in contrib],
+                                       text=[f"{v:+.1f} pp" for v in contrib], textposition="outside",
+                                       cliponaxis=False))
+                _layout(fig, "Contribution by asset (sum of daily P&L, % points)",
+                        height=max(220, 40 * len(contrib) + 100))
+                fig.update_layout(hovermode="closest", showlegend=False, margin=dict(t=60, b=40, l=10, r=70))
+                st.plotly_chart(fig, width="stretch", key="pf_contrib")
+            with d2:
+                st.markdown("##### Statistics")
+                st.dataframe(
+                    pd.DataFrame({"Metric": list(m), "Value": [pf.fmt_metric(a, b) for a, b in m.items()]}),
+                    hide_index=True, width="stretch", height=38 + 35 * len(m),
+                )
+
+            st.markdown("##### Monthly returns (%)")
+            mt = pf.monthly_table(res["nav"])
+            st.dataframe(
+                mt.style.format("{:+.1f}", na_rep="").map(
+                    lambda v: "" if pd.isna(v) else f"color: {UP if v > 0 else DOWN}"),
+                width="stretch",
+            )
