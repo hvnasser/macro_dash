@@ -218,6 +218,10 @@ ASSETS: list[Asset] = [
     Asset("RT_US_10Y", "US Treasury 10Y", "Rates", "Govt 10Y", "US", "Americas", "%", "fred", "DGS10"),
     Asset("RT_BR_2Y", "Brazil DI 2Y", "Rates", "Govt 2Y", "BR", "Americas", "%", "di", "504"),
     Asset("RT_BR_10Y", "Brazil DI 10Y", "Rates", "Govt 10Y", "BR", "Americas", "%", "di", "2520"),
+    Asset("RT_US_SHY", "US Treasury 1-3Y (SHY)", "Rates", "Treasury ETF", "US", "Americas", "USD", "yahoo", "SHY"),
+    Asset("RT_US_IEF", "US Treasury 7-10Y (IEF)", "Rates", "Treasury ETF", "US", "Americas", "USD", "yahoo", "IEF"),
+    Asset("RT_US_TLT", "US Treasury 20Y+ (TLT)", "Rates", "Treasury ETF", "US", "Americas", "USD", "yahoo", "TLT"),
+    Asset("RT_US_TIP", "US TIPS (TIP)", "Rates", "Treasury ETF", "US", "Americas", "USD", "yahoo", "TIP"),
     # --- Credit ------------------------------------------------------------
     Asset("CR_US_IG", "US IG OAS", "Credit", "OAS", "US", "Americas", "%", "fred", "BAMLC0A0CM"),
     Asset("CR_US_BBB", "US BBB OAS", "Credit", "OAS", "US", "Americas", "%", "fred", "BAMLC0A4CBBB"),

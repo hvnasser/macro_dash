@@ -310,10 +310,12 @@ PF_IDS = [a for a in ALL_IDS if change_kind(markets.BY_ID[a]) == "pct"]   # inve
 PF_LABEL = {a: _fmt_option(a) for a in PF_IDS}
 PF_ID = {v: k for k, v in PF_LABEL.items()}
 PRESETS = {
+    "Classic 60/40 (S&P 500 / 7-10Y Treasuries)": {"EQ_US_SPX": 60, "RT_US_IEF": 40},
     "Equity 60 / IG credit 40": {"EQ_US_SPX": 60, "CR_US_LQD": 40},
     "Momentum vs market (long MTUM, short S&P 500)": {"EQ_ST_MTUM": 100, "EQ_US_SPX": -100},
     "Value vs growth (long IWD, short IWF)": {"EQ_ST_IWD": 100, "EQ_ST_IWF": -100},
-    "Global macro mix": {"EQ_US_SPX": 30, "EQ_EM_EEM": 15, "CR_US_LQD": 25, "CM_GOLD": 15, "EQ_ST_DBMF": 15},
+    "Global macro mix": {"EQ_US_SPX": 30, "EQ_EM_EEM": 15, "RT_US_IEF": 25, "CM_GOLD": 15, "EQ_ST_DBMF": 15},
+    "Curve steepener: long SHY, short TLT (≈ duration-neutral)": {"RT_US_SHY": 100, "RT_US_TLT": -12},
     "Brazil: long Ibovespa, short BRL (long USDBRL)": {"EQ_BR_IBOV": 100, "FX_BR_USDBRL": 50},
 }
 
@@ -323,7 +325,7 @@ def _pf_frame(w: dict) -> pd.DataFrame:
 
 
 if "pf_rows" not in st.session_state:
-    st.session_state.pf_rows = _pf_frame(PRESETS["Equity 60 / IG credit 40"])
+    st.session_state.pf_rows = _pf_frame(PRESETS["Classic 60/40 (S&P 500 / 7-10Y Treasuries)"])
     st.session_state.pf_ver = 0
 
 

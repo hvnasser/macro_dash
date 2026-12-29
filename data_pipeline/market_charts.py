@@ -45,6 +45,8 @@ DERIVED = [
     Derived("Value vs growth (IWD / IWF)", "EQ_ST_IWD", "EQ_ST_IWF", "ratio"),
     Derived("Breadth: equal vs cap weight (RSP / S&P 500)", "EQ_ST_RSP", "EQ_US_SPX", "ratio"),
     Derived("Risk-on/off: high beta vs min vol (SPHB / USMV)", "EQ_ST_SPHB", "EQ_ST_USMV", "ratio"),
+    Derived("Credit vs Treasuries (LQD / IEF)", "CR_US_LQD", "RT_US_IEF", "ratio"),
+    Derived("Stocks vs long bonds (S&P 500 / TLT)", "EQ_US_SPX", "RT_US_TLT", "ratio"),
     Derived("Gold / Silver", "CM_GOLD", "CM_SILVER", "ratio"),
 ]
 
