@@ -162,3 +162,39 @@ def monthly_table(nav: pd.Series) -> pd.DataFrame:
     tab["Year"] = (yearly / base - 1) * 100
     tab.index.name = None
     return tab.sort_index(ascending=False)
+
+
+FACTORS = {   # name: (asset_id, "pct" return | "pts" point change)
+    "S&P 500": ("EQ_US_SPX", "pct"),
+    "Oil (Brent)": ("CM_BRENT", "pct"),
+    "Gold": ("CM_GOLD", "pct"),
+    "Long Treasuries (TLT)": ("RT_US_TLT", "pct"),
+    "Dollar index (DXY)": ("FX_US_DXY", "pct"),
+    "VIX": ("OT_US_VIX", "pts"),
+}
+
+
+def factor_exposures(ret: pd.Series, levels: pd.DataFrame, min_obs: int = 60) -> pd.DataFrame:
+    """Beta and correlation of daily portfolio returns vs each factor, full period and last 12M.
+
+    Price factors use daily % returns (beta = portfolio % per 1% factor move); VIX uses daily
+    point changes (beta = portfolio % per 1 VIX point). Days the factor did not trade are skipped.
+    """
+    r = ret.iloc[1:] * 100
+    rows = []
+    for name, (aid, kind) in FACTORS.items():
+        if aid not in levels:
+            rows.append({"Factor": name})
+            continue
+        lv = levels[aid]
+        f = (lv.pct_change() * 100 if kind == "pct" else lv.diff())
+        f = f[lv.diff() != 0]                       # holidays / carried-forward days
+        row = {"Factor": name, "Beta unit": "% per 1%" if kind == "pct" else "% per 1 VIX pt"}
+        for tag, start in (("", r.index[0]), (" 12M", r.index[-1] - pd.DateOffset(years=1))):
+            d = pd.concat([r.loc[start:], f.loc[start:]], axis=1, join="inner").dropna()
+            if len(d) >= min_obs and d.iloc[:, 1].var() > 0:
+                row[f"Beta{tag}"] = d.iloc[:, 0].cov(d.iloc[:, 1]) / d.iloc[:, 1].var()
+                row[f"Correlation{tag}"] = d.iloc[:, 0].corr(d.iloc[:, 1])
+        rows.append(row)
+    cols = ["Factor", "Beta", "Correlation", "Beta 12M", "Correlation 12M", "Beta unit"]
+    return pd.DataFrame(rows).reindex(columns=cols)

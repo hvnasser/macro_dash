@@ -334,6 +334,16 @@ def _load_preset():
     st.session_state.pf_ver += 1          # new editor key → shows the preset
 
 
+def _corr_bg(v) -> str:
+    """Blue for positive, red for negative correlation; stronger colour = larger |corr|."""
+    if pd.isna(v):
+        return ""
+    t = min(abs(v), 1)
+    base = (44, 127, 184) if v > 0 else (215, 48, 39)
+    rgb = tuple(round(255 + (c - 255) * t * 0.85) for c in base)
+    return f"background-color: rgb{rgb}; color: {'#fff' if t > 0.6 else '#1a1a1a'}"
+
+
 with tab_pf:
     st.caption("Build a portfolio from any price asset: **+ = long, − = short**, weights in % of NAV. "
                "Whatever is not invested (incl. short proceeds) is cash at 0%, so Sharpe uses rf = 0. "
@@ -377,7 +387,8 @@ with tab_pf:
         gross, net = sum(abs(v) for v in weights.values()), sum(weights.values())
         with e2:
             st.caption(f"Gross exposure **{gross:.0%}** · net **{net:+.0%}** · cash **{1 - net:+.0%}**")
-        need = tuple(sorted(set(weights) | ({bench} if bench else set())))
+        factor_ids = {aid for aid, _ in pf.FACTORS.values()}
+        need = tuple(sorted(set(weights) | ({bench} if bench else set()) | factor_ids))
         prices = mc.wide(_load(need, _start(rng_p, latest)), "adj_close")
         missing = [a for a in weights if a not in prices or prices[a].dropna().empty]
         if missing:
@@ -442,6 +453,18 @@ with tab_pf:
                     pd.DataFrame({"Metric": list(m), "Value": [pf.fmt_metric(a, b) for a, b in m.items()]}),
                     hide_index=True, width="stretch", height=38 + 35 * len(m),
                 )
+
+            st.markdown("##### Beta and correlation vs macro factors")
+            fx = pf.factor_exposures(res["ret"], prices.loc[res.index[0]:])
+            num = ["Beta", "Correlation", "Beta 12M", "Correlation 12M"]
+            st.dataframe(
+                fx.style.format("{:+.2f}", subset=num, na_rep="–")
+                  .map(_corr_bg, subset=["Correlation", "Correlation 12M"]),
+                hide_index=True, width="stretch",
+            )
+            st.caption("Daily returns over the backtest period and the last 12 months. Beta = portfolio move (%) "
+                       "per 1% move in the factor; for VIX, per 1-point rise. Oil = Brent; DXY = dollar index "
+                       "(+ = stronger USD). Days a factor did not trade are left out.")
 
             st.markdown("##### Monthly returns (%)")
             mt = pf.monthly_table(res["nav"])
