@@ -48,8 +48,8 @@ import numpy as np
 import pandas as pd
 import requests
 
-from data_pipeline.stocks import (STOCK_LIST, STOCK_PREFIX, TickerError, lookup, normalize_ticker,
-                                  stock_id)
+from data_pipeline.stocks import (RETIRED_IDS, STOCK_LIST, STOCK_PREFIX, USER_MARK, TickerError, lookup,
+                                  normalize_ticker, stock_id)
 from utils.db import _clean_records, get_client
 
 BRT = ZoneInfo("America/Sao_Paulo")
@@ -110,10 +110,9 @@ def _cmd(aid, name, ticker, sub, unit):
     return Asset(aid, name, "Commodity", sub, "Global", "Global", unit, "yahoo", ticker)
 
 
-def _stock(ticker, name, sector, country=None, region="Americas", currency=None):
-    br = ticker.endswith(".SA")
+def _stock(ticker, name, sector, country, region, currency, quote=""):
     return Asset(stock_id(ticker), f"{name} ({ticker.removesuffix('.SA')})", "Equity", STOCK_PREFIX + sector,
-                 country or ("BR" if br else "US"), region, currency or ("BRL" if br else "USD"), "yahoo", ticker)
+                 country, region, currency, "yahoo", ticker, quote)
 
 
 CATALOG: list[Asset] = [
@@ -286,7 +285,8 @@ def fetch_user_assets() -> list[dict]:
     rows = (get_client().table("market_assets")
             .select("asset_id, name, asset_class, subclass, country, region, unit, quote, source, source_ticker")
             .like("asset_id", "ST%").execute().data)
-    return [r for r in rows if r["asset_id"] not in CATALOG_IDS and (r["subclass"] or "").startswith(STOCK_PREFIX)]
+    return [r for r in rows if r["asset_id"] not in CATALOG_IDS and (r["subclass"] or "").startswith(STOCK_PREFIX)
+            and (r["asset_id"] not in RETIRED_IDS or r["quote"] == USER_MARK)]
 
 
 def set_user_assets(rows: list[dict]) -> None:
@@ -314,7 +314,7 @@ def add_ticker(raw: str, now: datetime | None = None) -> tuple[Asset, int]:
         if a.source == "yahoo" and (a.ticker.upper() == ticker or a.asset_id == stock_id(ticker)):
             raise TickerError(f"{ticker} is already tracked as {a.name}.")
     i = lookup(ticker)
-    a = _stock(i.ticker, i.name, i.sector, i.country, i.region, i.currency)
+    a = _stock(i.ticker, i.name, i.sector, i.country, i.region, i.currency, USER_MARK)
     got = fetch_yahoo([a], {a.asset_id: HISTORY_START}).get(a.asset_id)
     df = _final_rows(a, got, now or datetime.now(BRT)) if got is not None else pd.DataFrame()
     if df.empty:
@@ -387,6 +387,17 @@ def _redate_fx(d: pd.DataFrame) -> pd.DataFrame:
     return d.dropna(subset=["Close"])
 
 
+def _dividend_adjusted(d: pd.DataFrame) -> pd.Series:
+    """Total-return close from the dividends Yahoo reports: earlier prices × Π(1 − dividend / previous close).
+
+    Same formula as Yahoo's "Adj Close", which is wrong where the dividend and the price are in
+    different units: London stocks (pounds vs pence, 100× too small) and e.g. 9988.HK (USD vs HKD).
+    """
+    div = d["Dividends"].fillna(0.0)
+    step = (1 - div / d["Close"].shift(1)).where(div > 0, 1.0).fillna(1.0)
+    return d["Close"] * step[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
+
+
 def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, attempts: int = 3) -> dict:
     """Per asset: DataFrame from start[asset] on, with df.attrs["spikes"] = FX bad prints removed
     and df.attrs["adj"] = {date: adj_close} including the CONTEXT_DAYS before start.
@@ -405,7 +416,8 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
         for k in range(attempts):
             try:
                 data = yf.download([a.ticker for a in batch], start=max(first, HISTORY_START).isoformat(),
-                                   progress=False, group_by="ticker", auto_adjust=False, threads=True)
+                                   progress=False, group_by="ticker", auto_adjust=False, actions=True,
+                                   threads=True)
                 break
             except Exception:
                 if k == attempts - 1:
@@ -420,6 +432,8 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
                 continue
             if a.ticker.endswith("=X"):
                 d = _redate_fx(d)
+            elif a.is_stock:
+                d = d.assign(**{"Adj Close": _dividend_adjusted(d)})
             spikes = spike_dates(d["Close"]) if a.asset_class == "FX" else []
             adj = dict(zip(d.index.date, d["Adj Close"].astype(float)))
             keep = ~pd.Index(d.index.date).isin(spikes) & (d.index.date >= start[a.asset_id])

@@ -33,7 +33,10 @@ NO_INTRADAY = {"FX_CL_USDCLP", "FX_CO_USDCOP"}
 
 
 def fetch_intraday(assets: list[Asset] | None = None, chunk: int = 40) -> tuple[pd.DataFrame, datetime]:
-    """Returns (quotes[asset_id, price, quote_time (BRT)], fetched_at)."""
+    """Returns (quotes[asset_id, price, quote_time (BRT), dividend], fetched_at).
+
+    dividend: amount going ex in the session of the quote (0 if none).
+    """
     import yfinance as yf
 
     assets = [a for a in (assets or ASSETS) if a.source == "yahoo" and a.asset_id not in NO_INTRADAY]
@@ -42,21 +45,24 @@ def fetch_intraday(assets: list[Asset] | None = None, chunk: int = 40) -> tuple[
     for i in range(0, len(assets), chunk):
         batch = assets[i:i + chunk]
         data = yf.download([a.ticker for a in batch], period="5d", interval="5m", progress=False,
-                           group_by="ticker", auto_adjust=False, prepost=False, threads=True)
+                           group_by="ticker", auto_adjust=False, prepost=False, actions=True, threads=True)
         if data.empty:
             continue
         if not isinstance(data.columns, pd.MultiIndex):
             data = pd.concat({batch[0].ticker: data}, axis=1)
         for a in batch:
             try:
-                c = data[a.ticker]["Close"].dropna()
+                d = data[a.ticker]
+                c = d["Close"].dropna()
             except KeyError:
                 continue
             if len(c):
+                # Yahoo puts it on the session's first bar; 12h back covers one session, in any time zone
+                div = d["Dividends"].loc[c.index[-1] - pd.Timedelta(hours=12):].sum() if "Dividends" in d else 0.0
                 rows.append({"asset_id": a.asset_id, "price": float(c.iloc[-1]),
-                             "quote_time": c.index[-1].tz_convert(BRT)})
+                             "quote_time": c.index[-1].tz_convert(BRT), "dividend": float(div)})
         _time.sleep(0.5)
-    return pd.DataFrame(rows, columns=["asset_id", "price", "quote_time"]), fetched_at
+    return pd.DataFrame(rows, columns=["asset_id", "price", "quote_time", "dividend"]), fetched_at
 
 
 def di_rates(curve: pd.DataFrame, quote_time: datetime) -> pd.DataFrame:
@@ -74,7 +80,8 @@ def di_rates(curve: pd.DataFrame, quote_time: datetime) -> pd.DataFrame:
 def with_live(long: pd.DataFrame, quotes: pd.DataFrame, today: date) -> tuple[pd.DataFrame, set[str]]:
     """Append today's live quotes to the stored history (replacing any stored row for today).
 
-    ETFs: the live adj_close keeps the latest stored adj/close factor (dividends).
+    The live adj_close keeps the latest stored adj/close factor; on an ex-dividend day the
+    factor steps up by the dividend, so the 1D change includes it (as the daily data does).
     Returns (augmented long, asset_ids that have a quote from today).
     """
     q = quotes[quotes["quote_time"].map(lambda t: t.date() == today)]
@@ -84,6 +91,9 @@ def with_live(long: pd.DataFrame, quotes: pd.DataFrame, today: date) -> tuple[pd
     hist = long[long["ref_date"] < ts].sort_values("ref_date")
     last = hist.groupby("asset_id").tail(1).set_index("asset_id")
     factor = (last["adj_close"] / last["close"]).replace([np.inf, -np.inf], np.nan)
+    if "dividend" in q:
+        div = q.set_index("asset_id")["dividend"].fillna(0.0)
+        factor = factor / (1 - (div / last["close"]).reindex(factor.index).fillna(0.0))
     live = pd.DataFrame({
         "asset_id": q["asset_id"].values,
         "ref_date": ts,

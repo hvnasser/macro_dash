@@ -15,6 +15,9 @@ Changes   % for prices · bps for Rates and Credit spreads (%-quoted) ·
 z-scores  For each period: the move / (daily std over the last year × √n), n =
           number of observations in the period (log returns for prices).
 
+dividends Shown on the ex-date, the day the price drops by it. Not stored separately:
+          the amount is the step in the adj_close/close factor between the last two prices.
+
 MISSING PRICES (monitor rule)
 -----------------------------
 Each asset is measured from its OWN last real price on or before the as-of
@@ -61,6 +64,17 @@ def _change(kind: str, base: float, now: float) -> float:
     if kind == "pct":
         return (now / base - 1) * 100
     return (now - base) * (100 if kind == "bps" else 1)
+
+
+def dividend_1d(g: pd.DataFrame) -> tuple[float, float]:
+    """(amount in price units, % of previous close) that went ex on the last date of g; NaN if none."""
+    if len(g) < 2 or g["adj_close"].iloc[-2:].isna().any():
+        return np.nan, np.nan
+    f = (g["adj_close"] / g["close"]).iloc[-2:]
+    share = 1 - f.iloc[0] / f.iloc[1]
+    if share < 1e-5:                    # rounding noise is ~1e-7; the smallest real ones are ~5e-5
+        return np.nan, np.nan
+    return share * g["close"].iloc[-2], share * 100
 
 
 def monitor_table(long: pd.DataFrame, asof: pd.Timestamp | None = None) -> pd.DataFrame:
@@ -111,5 +125,7 @@ def monitor_table(long: pd.DataFrame, asof: pd.Timestamp | None = None) -> pd.Da
         row["Last date"] = ref.date()
         row["stale_days"] = lag
         row["stale"] = lag > EXPECTED_LAG.get(a.source, 1)
+        row["div"], row["div %"] = dividend_1d(g)
+        row["unit"] = a.unit
         rows.append(row)
     return pd.DataFrame(rows)

@@ -20,7 +20,7 @@ def home():
 
 **Mercados**
 - **Market Monitor** — daily cross-asset snapshot: equities, FX, rates, credit, commodities, crypto, vol
-- **Stocks** — the same monitor for single stocks (Brazil, US, ADRs); add any ticker
+- **Stocks** — the same monitor for 50 global stocks; add any ticker
 - **Market Charts** — performance, rankings, spreads & ratios, correlations
 
 **Dados**

@@ -4,7 +4,7 @@ Stocks — built-in universe and user-added tickers
 
 Stocks live in the same tables as every other market asset (`market_assets`,
 `market_prices`): asset_class "Equity", subclass "Stock · <sector>", asset_id
-"ST_<ticker>". `country` is the LISTING market (ADRs count as US).
+"ST_<ticker>". `country` is the LISTING market (an ADR counts as US).
 
 The built-in list below is code; tickers added on the Stocks page exist only in
 `market_assets` and are merged into the catalog by `markets.set_user_assets`, so
@@ -28,35 +28,53 @@ def stock_id(ticker: str) -> str:
     return "ST_" + re.sub(r"[^A-Z0-9]", "_", ticker.upper())
 
 
-# (ticker, name, sector); B3 tickers end in .SA
-STOCK_LIST = [
-    # Brazil (B3)
-    ("VALE3.SA", "Vale", "Materials"), ("PETR4.SA", "Petrobras PN", "Energy"),
-    ("ITUB4.SA", "Itaú Unibanco PN", "Financials"), ("BBDC4.SA", "Bradesco PN", "Financials"),
-    ("BBAS3.SA", "Banco do Brasil", "Financials"), ("BPAC11.SA", "BTG Pactual", "Financials"),
-    ("B3SA3.SA", "B3", "Financials"), ("WEGE3.SA", "WEG", "Industrials"),
-    ("EMBJ3.SA", "Embraer", "Industrials"), ("RENT3.SA", "Localiza", "Industrials"),
-    ("ABEV3.SA", "Ambev", "Consumer Defensive"), ("RADL3.SA", "RD Saúde", "Healthcare"),
-    ("LREN3.SA", "Lojas Renner", "Consumer Cyclical"), ("SUZB3.SA", "Suzano", "Materials"),
-    ("GGBR4.SA", "Gerdau PN", "Materials"), ("PRIO3.SA", "PRIO", "Energy"),
-    ("AXIA3.SA", "Axia (Eletrobras)", "Utilities"), ("EQTL3.SA", "Equatorial", "Utilities"),
-    ("SBSP3.SA", "Sabesp", "Utilities"), ("VIVT3.SA", "Vivo", "Communication"),
-    # United States
+# (ticker, name, sector, listing country, region, currency) — the main global companies, each on its
+# home exchange (TSMC in Taipei, ASML in Amsterdam...), so prices are in local currency.
+_US = [
     ("NVDA", "Nvidia", "Technology"), ("AAPL", "Apple", "Technology"), ("MSFT", "Microsoft", "Technology"),
     ("AVGO", "Broadcom", "Technology"), ("ORCL", "Oracle", "Technology"), ("AMD", "AMD", "Technology"),
-    ("PLTR", "Palantir", "Technology"), ("GOOGL", "Alphabet", "Communication"),
-    ("META", "Meta", "Communication"), ("NFLX", "Netflix", "Communication"),
-    ("AMZN", "Amazon", "Consumer Cyclical"), ("TSLA", "Tesla", "Consumer Cyclical"),
+    ("MU", "Micron", "Technology"), ("CSCO", "Cisco", "Technology"), ("PLTR", "Palantir", "Technology"),
+    ("GOOGL", "Alphabet", "Communication"), ("META", "Meta", "Communication"),
+    ("NFLX", "Netflix", "Communication"), ("AMZN", "Amazon", "Consumer Cyclical"),
+    ("TSLA", "Tesla", "Consumer Cyclical"), ("HD", "Home Depot", "Consumer Cyclical"),
     ("WMT", "Walmart", "Consumer Defensive"), ("COST", "Costco", "Consumer Defensive"),
-    ("KO", "Coca-Cola", "Consumer Defensive"), ("LLY", "Eli Lilly", "Healthcare"),
-    ("UNH", "UnitedHealth", "Healthcare"), ("BRK-B", "Berkshire Hathaway", "Financials"),
-    ("JPM", "JPMorgan", "Financials"), ("V", "Visa", "Financials"), ("GS", "Goldman Sachs", "Financials"),
-    ("XOM", "Exxon Mobil", "Energy"), ("CAT", "Caterpillar", "Industrials"),
-    # Foreign companies listed in the US
-    ("NU", "Nubank", "Financials"), ("MELI", "Mercado Libre", "Consumer Cyclical"),
-    ("TSM", "TSMC ADR", "Technology"), ("ASML", "ASML ADR", "Technology"), ("SAP", "SAP ADR", "Technology"),
-    ("BABA", "Alibaba ADR", "Consumer Cyclical"), ("NVO", "Novo Nordisk ADR", "Healthcare"),
+    ("PG", "Procter & Gamble", "Consumer Defensive"), ("KO", "Coca-Cola", "Consumer Defensive"),
+    ("LLY", "Eli Lilly", "Healthcare"), ("JNJ", "Johnson & Johnson", "Healthcare"),
+    ("ABBV", "AbbVie", "Healthcare"), ("UNH", "UnitedHealth", "Healthcare"),
+    ("BRK-B", "Berkshire Hathaway", "Financials"), ("JPM", "JPMorgan", "Financials"),
+    ("V", "Visa", "Financials"), ("MA", "Mastercard", "Financials"),
+    ("BAC", "Bank of America", "Financials"), ("GS", "Goldman Sachs", "Financials"),
+    ("XOM", "Exxon Mobil", "Energy"), ("CAT", "Caterpillar", "Industrials"), ("GE", "GE Aerospace", "Industrials"),
 ]
+STOCK_LIST = [
+    *[(*row, "US", "Americas", "USD") for row in _US],
+    ("ASML.AS", "ASML", "Technology", "NL", "Europe", "EUR"),
+    ("SAP.DE", "SAP", "Technology", "DE", "Europe", "EUR"),
+    ("SIE.DE", "Siemens", "Industrials", "DE", "Europe", "EUR"),
+    ("MC.PA", "LVMH", "Consumer Cyclical", "FR", "Europe", "EUR"),
+    ("NESN.SW", "Nestlé", "Consumer Defensive", "CH", "Europe", "CHF"),
+    ("NOVN.SW", "Novartis", "Healthcare", "CH", "Europe", "CHF"),
+    ("NOVO-B.CO", "Novo Nordisk", "Healthcare", "DK", "Europe", "DKK"),
+    ("AZN.L", "AstraZeneca", "Healthcare", "GB", "Europe", "GBp"),
+    ("SHEL.L", "Shell", "Energy", "GB", "Europe", "GBp"),
+    ("HSBA.L", "HSBC", "Financials", "GB", "Europe", "GBp"),
+    ("2330.TW", "TSMC", "Technology", "TW", "Asia-Pacific", "TWD"),
+    ("005930.KS", "Samsung", "Technology", "KR", "Asia-Pacific", "KRW"),
+    ("000660.KS", "SK Hynix", "Technology", "KR", "Asia-Pacific", "KRW"),
+    ("0700.HK", "Tencent", "Communication", "HK", "Asia-Pacific", "HKD"),
+    ("9988.HK", "Alibaba", "Consumer Cyclical", "HK", "Asia-Pacific", "HKD"),
+    ("7203.T", "Toyota", "Consumer Cyclical", "JP", "Asia-Pacific", "JPY"),
+    ("RELIANCE.NS", "Reliance", "Energy", "IN", "Asia-Pacific", "INR"),
+    ("2222.SR", "Saudi Aramco", "Energy", "SA", "Middle East & Africa", "SAR"),
+]
+
+# In the first version of the list. Their rows may still be in `market_assets`, so without this they
+# would look user-added. A retired ticker comes back if the user adds it (add_ticker sets quote = USER_MARK).
+USER_MARK = "added"
+RETIRED_IDS = {stock_id(t) for t in (
+    "VALE3.SA PETR4.SA ITUB4.SA BBDC4.SA BBAS3.SA BPAC11.SA B3SA3.SA WEGE3.SA EMBJ3.SA RENT3.SA ABEV3.SA "
+    "RADL3.SA LREN3.SA SUZB3.SA GGBR4.SA PRIO3.SA AXIA3.SA EQTL3.SA SBSP3.SA VIVT3.SA "
+    "NU MELI TSM ASML SAP BABA NVO").split()}
 
 # Exchange time zone → (listing country, region); the region sets when a day's close is stored
 _TZ = {

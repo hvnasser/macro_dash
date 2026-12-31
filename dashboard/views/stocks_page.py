@@ -12,14 +12,14 @@ import streamlit as st
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from dashboard.live_store import stocks_live_store
-from dashboard.market_table import refresh_catalog, render_heatmap, render_section
+from dashboard.market_table import default_asof, refresh_catalog, render_heatmap, render_section
 from data_pipeline import market_live, markets
 from data_pipeline.market_monitor import monitor_table
 from data_pipeline.stocks import SECTORS, STOCK_PREFIX, TickerError
 
 st.set_page_config(page_title="Stocks", layout="wide")
 
-MARKET_NAMES = {"BR": "Brazil (B3)", "US": "United States"}
+REGIONS = ["Americas", "Europe", "Asia-Pacific", "Middle East & Africa"]
 
 
 @st.cache_data(ttl=3600, show_spinner="Loading prices…")
@@ -28,10 +28,10 @@ def _load(ids: tuple, start: date) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=3600)
-def _latest_date(ids: tuple) -> date | None:
+def _last_dates(ids: tuple) -> list[date]:
     rows = (markets.get_client().table("market_prices_latest").select("asset_id, last_date")
             .in_("asset_id", list(ids)).execute().data)
-    return max((date.fromisoformat(r["last_date"]) for r in rows), default=None)
+    return [date.fromisoformat(r["last_date"]) for r in rows]
 
 
 refresh_catalog()
@@ -81,8 +81,8 @@ with st.expander("➕ Add or remove tickers"):
 
 STOCKS = [a for a in markets.ASSETS if a.is_stock]
 IDS = tuple(a.asset_id for a in STOCKS)
-latest = _latest_date(IDS)
-if latest is None:
+last_dates = _last_dates(IDS)
+if not last_dates:
     st.info("No stock prices yet. Go to **Update Data → ⑦ Market prices** and click the download button once.")
     st.stop()
 
@@ -98,16 +98,15 @@ if intraday:
     asof = today
     st.sidebar.caption(f"As of **today ({today:%d/%m/%Y})**")
 else:
-    asof = st.sidebar.date_input("As of", value=latest, max_value=latest)
-countries = list(dict.fromkeys(a.country for a in STOCKS))
-country_sel = st.sidebar.multiselect("Market", countries, default=countries,
-                                     format_func=lambda c: MARKET_NAMES.get(c, c),
-                                     help="Where the stock is listed: ADRs count as United States.")
+    asof = st.sidebar.date_input("As of", value=default_asof(last_dates), max_value=max(last_dates),
+                                help="Opens on the latest day that most stocks have closed.")
+regions = [r for r in REGIONS if any(a.region == r for a in STOCKS)]
+region_sel = st.sidebar.multiselect("Region", regions, default=regions, help="Where the stock is listed.")
 present = {a.subclass.removeprefix(STOCK_PREFIX) for a in STOCKS}
 sectors = [s for s in SECTORS if s in present]
 sector_sel = st.sidebar.multiselect("Sector", sectors, default=sectors)
-search = st.sidebar.text_input("Search", placeholder="e.g. PETR4, Nvidia")
-group = st.sidebar.radio("Group tables by", ["Market", "Sector"], horizontal=True)
+search = st.sidebar.text_input("Search", placeholder="e.g. NVDA, Toyota")
+group = st.sidebar.radio("Group tables by", ["Region", "Sector"], horizontal=True)
 
 # ---------------------------------------------------------------------------
 # Data
@@ -127,7 +126,7 @@ if intraday:
     long, _ = market_live.with_live(long, quotes, today)
     quote_times = {r.asset_id: r.quote_time for r in quotes.itertuples() if r.quote_time.date() == today}
     c2.caption(f"Quotes fetched at **{store['fetched_at']:%d/%m %H:%M:%S} BRT** · {len(quote_times)} stocks with a "
-               "quote from today · US close to real time, B3 ~15 min late · quote time in the **Time** column.")
+               "quote from today · US close to real time, most others 10–20 min late · quote time in the **Time** column.")
 
 table = monitor_table(long, pd.Timestamp(asof)) if not long.empty else pd.DataFrame()
 if table.empty:
@@ -135,13 +134,12 @@ if table.empty:
     st.stop()
 table["Time"] = table["asset_id"].map(lambda a: f"{quote_times[a]:%H:%M}" if a in quote_times else None)
 table["Sector"] = table["Subclass"].str.removeprefix(STOCK_PREFIX)
-table["Market"] = table["Country"].map(lambda c: MARKET_NAMES.get(c, c))
-table = table[table["Country"].isin(country_sel) & table["Sector"].isin(sector_sel)]
+table = table[table["Region"].isin(region_sel) & table["Sector"].isin(sector_sel)]
 if search:
     table = table[table["Asset"].str.contains(search, case=False, regex=False)]
 
 st.caption(
-    f"As of **{asof:%d/%m/%Y}**{' — **intraday**' if intraday else ''} · Prices in each stock's local currency; "
+    f"As of **{asof:%d/%m/%Y}**{' — **intraday**' if intraday else ''} · Prices in each stock's local currency (London in pence); "
     "changes in % **including dividends** · each stock is measured from its own last close · z = the move in standard "
     "deviations implied by the last year's daily volatility (|z| ≥ 2 highlighted) · gray = stale price."
 )
@@ -156,12 +154,10 @@ st.subheader("1D z-score heatmap")
 current = table["asset_id"].isin(quote_times) if intraday else table["Last date"] == asof
 st.caption(("Stocks with a quote from today" if intraday else f"Stocks with a close on {asof:%d/%m/%Y}")
            + f" ({int(current.sum())} of {len(table)}), ordered by z 1D (largest positive first). "
-           "Large number = z; small = the 1D move. Colour saturates at ±3σ. Hover for details.")
+           "Large number = z; small = the 1D move. Colour saturates at ±3σ. **D** = went ex-dividend on that day, amount per share; it is already included in the 1D change. Hover for details.")
 render_heatmap(table[current])
 st.divider()
 
 st.caption("Click a section to expand it.")
-other = "Sector" if group == "Market" else "Market"
-keys = [MARKET_NAMES.get(c, c) for c in countries] if group == "Market" else sectors
-for key in keys:
-    render_section(key, table[table[group] == key], intraday, [other])
+for key in regions if group == "Region" else sectors:
+    render_section(key, table[table[group] == key], intraday, ["Sector", "Country"])

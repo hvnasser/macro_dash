@@ -12,7 +12,7 @@ import streamlit as st
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from dashboard.live_store import live_store, market_live_store
-from dashboard.market_table import render_heatmap, render_section
+from dashboard.market_table import default_asof, render_heatmap, render_section
 from data_pipeline import market_live, markets
 from data_pipeline.di_live import build_live_curve, quote_time
 from data_pipeline.market_monitor import monitor_table
@@ -29,13 +29,14 @@ def _load(start: date) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=3600)
-def _latest_date() -> date | None:
-    rows = markets.get_client().table("market_prices_latest").select("last_date").execute().data
-    return max((date.fromisoformat(r["last_date"]) for r in rows), default=None)
+def _last_dates() -> list[date]:
+    ids = {a.asset_id for a in ASSETS}
+    rows = markets.get_client().table("market_prices_latest").select("asset_id, last_date").execute().data
+    return [date.fromisoformat(r["last_date"]) for r in rows if r["asset_id"] in ids]
 
 
-latest = _latest_date()
-if latest is None:
+last_dates = _last_dates()
+if not last_dates:
     st.title("Market Monitor")
     st.info("No market prices yet. Go to **Update Data → ⑦ Market prices** and download them.")
     st.stop()
@@ -53,7 +54,8 @@ if intraday:
     asof = today
     st.sidebar.caption(f"As of **today ({today:%d/%m/%Y})**")
 else:
-    asof = st.sidebar.date_input("As of", value=latest, max_value=latest)
+    asof = st.sidebar.date_input("As of", value=default_asof(last_dates), max_value=max(last_dates),
+                                help="Opens on the latest day that most assets have closed.")
 classes = st.sidebar.multiselect("Class", CLASS_ORDER, default=CLASS_ORDER)
 regions = sorted({a.region for a in ASSETS})
 region_sel = st.sidebar.multiselect("Region", regions, default=regions)
@@ -119,6 +121,7 @@ current = (table["asset_id"].isin(quote_times) if intraday
 st.caption(("Assets with an intraday quote from today" if intraday else f"Assets with a close on {asof:%d/%m/%Y}")
            + f" ({int(current.sum())} of {len(table)}; the rest are only in the tables), ordered by z 1D "
            "(largest positive first). Large number = z; small = the 1D move. Colour saturates at ±3σ. "
+           "**D** = went ex-dividend on that day, amount per share; it is already included in the 1D change. "
            "Hover for details.")
 render_heatmap(table[current])
 st.divider()
