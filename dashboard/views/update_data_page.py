@@ -15,6 +15,7 @@ from bizdays import Calendar
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from dashboard.settlement_check import render_panel
+from dashboard.market_table import refresh_catalog
 from data_pipeline.bcb_meetings import populate_meetings
 from data_pipeline.credit import CREDIT_SERIES, update_credit_data
 from data_pipeline.ibcbr import update_ibcbr_data
@@ -278,11 +279,13 @@ st.divider()
 # ---------------------------------------------------------------------------
 # Section 7 — Market prices (Yahoo, FRED, DI)
 # ---------------------------------------------------------------------------
+refresh_catalog()
 st.subheader("⑦ Market prices  (`market_assets` + `market_prices`)")
 st.caption(
-    f"{len(markets.ASSETS)} assets: equity indices & ETFs, FX, commodities, rates, credit, crypto and vol. "
+    f"{len(markets.ASSETS)} assets: equity indices & ETFs, stocks (built-in and added by you), FX, commodities, rates, credit, crypto and vol. "
     "Each run downloads the full history (from 2005) for new assets and re-checks the last 10 days. "
-    "Yahoo revises recent closes, so those 10 days are overwritten each run (older history is frozen), and "
+    "Yahoo revises recent closes, so those 10 days are overwritten each run; older history is frozen unless a "
+    "split or dividend made Yahoo restate it (then that asset is re-downloaded in full). "
     "FX one-day spikes that fully revert (Yahoo bad prints) are removed. A day is saved only after that "
     "market's close (BRT)."
 )

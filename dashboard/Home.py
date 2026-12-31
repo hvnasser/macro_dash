@@ -20,6 +20,7 @@ def home():
 
 **Mercados**
 - **Market Monitor** — daily cross-asset snapshot: equities, FX, rates, credit, commodities, crypto, vol
+- **Stocks** — the same monitor for single stocks (Brazil, US, ADRs); add any ticker
 - **Market Charts** — performance, rankings, spreads & ratios, correlations
 
 **Dados**
@@ -41,6 +42,7 @@ nav = st.navigation({
     ],
     "Mercados": [
         st.Page("views/market_monitor_page.py", title="Market Monitor", icon="🌎"),
+        st.Page("views/stocks_page.py", title="Stocks", icon="🏢"),
         st.Page("views/market_charts_page.py", title="Market Charts", icon="📊"),
     ],
     "Dados": [

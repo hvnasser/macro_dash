@@ -16,3 +16,9 @@ def live_store() -> dict:
 def market_live_store() -> dict:
     """Intraday market quotes for the Market Monitor: {quotes, fetched_at}."""
     return {"quotes": None, "fetched_at": None}
+
+
+@st.cache_resource
+def stocks_live_store() -> dict:
+    """Intraday quotes for the Stocks page: {quotes, fetched_at}."""
+    return {"quotes": None, "fetched_at": None}

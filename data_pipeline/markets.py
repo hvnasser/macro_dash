@@ -15,7 +15,9 @@ market_assets  catalog (this file is the source of truth; synced on each update)
 market_prices  one row per (asset_id, ref_date): close (+ adj_close for Yahoo).
                FRED/DI: first value wins. Yahoo revises recent closes (FX for hours
                after the London-midnight snapshot), so its last LOOKBACK_DAYS are
-               overwritten on every run; older history is frozen.
+               overwritten on every run. Older history is frozen, except when Yahoo
+               restates it (split or dividend): then the asset's whole history is
+               re-downloaded, see `restated`.
 
 MISSING PRICES
 --------------
@@ -46,6 +48,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from data_pipeline.stocks import (STOCK_LIST, STOCK_PREFIX, TickerError, lookup, normalize_ticker,
+                                  stock_id)
 from utils.db import _clean_records, get_client
 
 BRT = ZoneInfo("America/Sao_Paulo")
@@ -73,6 +77,15 @@ class Asset:
     quote: str = ""
 
     @property
+    def is_stock(self) -> bool:
+        return self.subclass.startswith(STOCK_PREFIX)
+
+    @property
+    def display_class(self) -> str:
+        """Class shown in the app: single stocks apart from indices and ETFs."""
+        return "Stocks" if self.is_stock else self.asset_class
+
+    @property
     def close_brt(self) -> time:
         if self.subclass in ("G10", "EM", "Dollar index"):
             return CLOSE_BRT["FX"]
@@ -97,7 +110,13 @@ def _cmd(aid, name, ticker, sub, unit):
     return Asset(aid, name, "Commodity", sub, "Global", "Global", unit, "yahoo", ticker)
 
 
-ASSETS: list[Asset] = [
+def _stock(ticker, name, sector, country=None, region="Americas", currency=None):
+    br = ticker.endswith(".SA")
+    return Asset(stock_id(ticker), f"{name} ({ticker.removesuffix('.SA')})", "Equity", STOCK_PREFIX + sector,
+                 country or ("BR" if br else "US"), region, currency or ("BRL" if br else "USD"), "yahoo", ticker)
+
+
+CATALOG: list[Asset] = [
     # --- Equity: indices -------------------------------------------------
     _eq("EQ_US_SPX", "S&P 500", "US", "Americas", "^GSPC"),
     _eq("EQ_US_NDX", "Nasdaq 100", "US", "Americas", "^NDX"),
@@ -240,7 +259,14 @@ ASSETS: list[Asset] = [
     Asset("OT_US_VIX", "VIX", "Others", "Volatility", "US", "Americas", "index", "yahoo", "^VIX"),
     Asset("OT_US_VVIX", "VVIX", "Others", "Volatility", "US", "Americas", "index", "yahoo", "^VVIX"),
     Asset("OT_US_MOVE", "MOVE (bond vol)", "Others", "Volatility", "US", "Americas", "index", "yahoo", "^MOVE"),
+    # --- Stocks --------------------------------------------------------------
+    *[_stock(*row) for row in STOCK_LIST],
 ]
+CATALOG_IDS = {a.asset_id for a in CATALOG}
+
+# Built-in catalog + tickers added by the user. Changed in place by set_user_assets,
+# so modules that imported these names always see the current catalog.
+ASSETS: list[Asset] = list(CATALOG)
 BY_ID = {a.asset_id: a for a in ASSETS}
 
 
@@ -248,14 +274,70 @@ BY_ID = {a.asset_id: a for a in ASSETS}
 # Catalog
 # ---------------------------------------------------------------------------
 
-def sync_catalog() -> int:
-    """Write the catalog to `market_assets` (metadata: overwritten on conflict)."""
-    rows = []
+def _asset_row(a: Asset) -> dict:
+    r = asdict(a)
+    r["source_ticker"] = r.pop("ticker")
+    r["close_brt"] = a.close_brt.strftime("%H:%M")
+    return r
+
+
+def fetch_user_assets() -> list[dict]:
+    """Rows of `market_assets` added from the Stocks page (not in the built-in catalog)."""
+    rows = (get_client().table("market_assets")
+            .select("asset_id, name, asset_class, subclass, country, region, unit, quote, source, source_ticker")
+            .like("asset_id", "ST%").execute().data)
+    return [r for r in rows if r["asset_id"] not in CATALOG_IDS and (r["subclass"] or "").startswith(STOCK_PREFIX)]
+
+
+def set_user_assets(rows: list[dict]) -> None:
+    """Merge user-added tickers into ASSETS / BY_ID (in place)."""
+    user = [Asset(ticker=r["source_ticker"], quote=r["quote"] or "",
+                  **{k: r[k] for k in ("asset_id", "name", "asset_class", "subclass", "country", "region",
+                                       "unit", "source")})
+            for r in sorted(rows, key=lambda r: r["asset_id"])]
+    new = [*CATALOG, *user]
+    if new == ASSETS:
+        return
+    BY_ID.update({a.asset_id: a for a in new})
+    ids = {a.asset_id for a in new}
+    for aid in [k for k in BY_ID if k not in ids]:
+        BY_ID.pop(aid, None)
+    ASSETS[:] = new
+
+
+def add_ticker(raw: str, now: datetime | None = None) -> tuple[Asset, int]:
+    """Look a ticker up on Yahoo, download its history and store both. Returns (asset, rows).
+    Raises TickerError with a user-readable message when it cannot be added."""
+    set_user_assets(fetch_user_assets())
+    ticker = normalize_ticker(raw)
     for a in ASSETS:
-        r = asdict(a)
-        r["source_ticker"] = r.pop("ticker")
-        r["close_brt"] = a.close_brt.strftime("%H:%M")
-        rows.append(r)
+        if a.source == "yahoo" and (a.ticker.upper() == ticker or a.asset_id == stock_id(ticker)):
+            raise TickerError(f"{ticker} is already tracked as {a.name}.")
+    i = lookup(ticker)
+    a = _stock(i.ticker, i.name, i.sector, i.country, i.region, i.currency)
+    got = fetch_yahoo([a], {a.asset_id: HISTORY_START}).get(a.asset_id)
+    df = _final_rows(a, got, now or datetime.now(BRT)) if got is not None else pd.DataFrame()
+    if df.empty:
+        raise TickerError(f"Yahoo has no daily price history for {ticker}.")
+    get_client().table("market_assets").upsert(_asset_row(a), on_conflict="asset_id").execute()
+    n = save_prices(a.asset_id, df, overwrite=True)
+    set_user_assets(fetch_user_assets())
+    return a, n
+
+
+def remove_ticker(asset_id: str) -> None:
+    """Delete a user-added ticker and its prices. Built-in assets cannot be removed."""
+    if asset_id in CATALOG_IDS or not asset_id.startswith("ST_"):
+        raise TickerError("Only tickers you added can be removed.")
+    client = get_client()
+    client.table("market_prices").delete().eq("asset_id", asset_id).execute()
+    client.table("market_assets").delete().eq("asset_id", asset_id).execute()
+    set_user_assets(fetch_user_assets())
+
+
+def sync_catalog() -> int:
+    """Write the built-in catalog to `market_assets` (metadata: overwritten on conflict)."""
+    rows = [_asset_row(a) for a in CATALOG]
     get_client().table("market_assets").upsert(rows, on_conflict="asset_id").execute()
     return len(rows)
 
@@ -306,7 +388,8 @@ def _redate_fx(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, attempts: int = 3) -> dict:
-    """Per asset: DataFrame from start[asset] on, with df.attrs["spikes"] = FX bad prints removed.
+    """Per asset: DataFrame from start[asset] on, with df.attrs["spikes"] = FX bad prints removed
+    and df.attrs["adj"] = {date: adj_close} including the CONTEXT_DAYS before start.
 
     Yahoo's EM FX feed has one-day spikes that revert (e.g. USDCOP 3379 → 33.4 → 3289,
     USDCLP 1012 → 988 → 1014);
@@ -338,10 +421,12 @@ def fetch_yahoo(assets: list[Asset], start: dict[str, date], chunk: int = 25, at
             if a.ticker.endswith("=X"):
                 d = _redate_fx(d)
             spikes = spike_dates(d["Close"]) if a.asset_class == "FX" else []
+            adj = dict(zip(d.index.date, d["Adj Close"].astype(float)))
             keep = ~pd.Index(d.index.date).isin(spikes) & (d.index.date >= start[a.asset_id])
             d = d[keep]
             frame = _frame(d.index, d["Close"].values, d["Adj Close"].values)
             frame.attrs["spikes"] = [x for x in spikes if x >= start[a.asset_id]]
+            frame.attrs["adj"] = adj
             out[a.asset_id] = frame
         _time.sleep(1)
     return out
@@ -496,16 +581,52 @@ def delete_prices(asset_id: str, dates: list[date]) -> None:
          .in_("ref_date", [d.isoformat() for d in dates[i:i + 200]]).execute())
 
 
+RESTATE_TOL = 1e-4
+
+
+def _stored_anchors(today: date) -> dict[str, dict[date, float]]:
+    """Stored adj_close in two reference weeks (~11 months and ~2 weeks ago), per asset."""
+    out: dict[str, dict[date, float]] = {}
+    for back in (340, 17):
+        lo, off = today - timedelta(days=back), 0
+        while True:
+            rows = (get_client().table("market_prices").select("asset_id, ref_date, adj_close")
+                    .gte("ref_date", lo.isoformat()).lte("ref_date", (lo + timedelta(days=6)).isoformat())
+                    .order("asset_id").order("ref_date").range(off, off + 999).execute().data)
+            for r in rows:
+                if r["adj_close"] is not None:
+                    out.setdefault(r["asset_id"], {})[date.fromisoformat(r["ref_date"])] = float(r["adj_close"])
+            if len(rows) < 1000:
+                break
+            off += 1000
+    return out
+
+
+def restated(stored: dict[date, float], fresh: dict[date, float]) -> bool:
+    """True when Yahoo rescaled history we already hold. After a split or dividend it rewrites
+    every earlier adj_close; keeping our frozen rows would fake a price jump where old meets new."""
+    def off(d):
+        return abs(fresh[d] / stored[d] - 1) > RESTATE_TOL
+    common = [d for d in stored if d in fresh and stored[d]]
+    # a single differing day is a revised close; a rescale moves (nearly) all of an anchor week
+    weeks: dict[int, list[bool]] = {}
+    for d in common:
+        weeks.setdefault((max(common) - d).days // 30, []).append(off(d))
+    return any(sum(w) > len(w) / 2 for w in weeks.values())
+
+
 def update_market_data(progress=None, now: datetime | None = None, rebuild_yahoo: bool = False) -> pd.DataFrame:
     """Sync the catalog, then download prices: the last LOOKBACK_DAYS for known assets,
     full history from HISTORY_START for new ones. Idempotent.
 
     Yahoo revises recent closes (FX especially), so its window is OVERWRITTEN each run
-    and FX spike-and-revert prints inside it are deleted; older history stays frozen.
+    and FX spike-and-revert prints inside it are deleted. Older history stays frozen unless
+    Yahoo restated it after a split or dividend: then that asset is re-downloaded in full.
     rebuild_yahoo=True re-downloads and overwrites the whole Yahoo history (repair).
     """
     now = now or datetime.now(BRT)
     sync_catalog()
+    set_user_assets(fetch_user_assets())
     latest = _latest_dates()
     start = {a.asset_id: (latest[a.asset_id] - timedelta(days=LOOKBACK_DAYS)) if a.asset_id in latest
              else HISTORY_START for a in ASSETS}
@@ -514,13 +635,25 @@ def update_market_data(progress=None, now: datetime | None = None, rebuild_yahoo
     by_source = {s: [a for a in ASSETS if a.source == s] for s in ("yahoo", "fred", "di")}
     fetchers = {"yahoo": fetch_yahoo, "fred": fetch_fred, "di": fetch_di}
 
+    anchors = {} if rebuild_yahoo else _stored_anchors(now.date())
+
     out, done, total = [], 0, len(ASSETS)
+    restated_ids: set[str] = set()
     for src, assets in by_source.items():
         if progress:
             progress(done, total, f"downloading {len(assets)} assets from {src}")
         try:
             data = fetchers[src](assets, start)
             err = ""
+            if src == "yahoo":
+                # FX has no splits or dividends
+                redo = [a for a in assets if not a.ticker.endswith("=X") and isinstance(data.get(a.asset_id), pd.DataFrame)
+                        and restated(anchors.get(a.asset_id, {}), data[a.asset_id].attrs["adj"])]
+                if redo:
+                    if progress:
+                        progress(done, total, f"re-downloading {len(redo)} histories (split/dividend)")
+                    data.update(fetch_yahoo(redo, {a.asset_id: HISTORY_START for a in redo}))
+                    restated_ids = {a.asset_id for a in redo}
         except Exception as e:
             data, err = {}, f"{type(e).__name__}: {e}"
         for a in assets:
@@ -540,6 +673,7 @@ def update_market_data(progress=None, now: datetime | None = None, rebuild_yahoo
             out.append({"asset_id": a.asset_id, "name": a.name, "source": src,
                         "last_date": str(df["ref_date"].max()) if not df.empty else None,
                         "rows_added": added, "spikes_removed": len(spikes),
+                        "history_restated": a.asset_id in restated_ids,
                         "error": e2})
             done += 1
     return pd.DataFrame(out)

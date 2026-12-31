@@ -1,8 +1,9 @@
 """
 Daily market-data update — sync the asset catalog and download new prices.
 
-Idempotent: re-fetches the last LOOKBACK_DAYS for every asset (first value
-wins), and the full history for assets added to the catalog since last run.
+Idempotent: re-fetches the last LOOKBACK_DAYS for every asset, and the full
+history for new assets and for those Yahoo restated (split or dividend).
+Includes the tickers added on the Stocks page.
 Exit code 1 if any asset failed, so GitHub notifies.
 
     uv run python scripts/market_update.py
@@ -23,7 +24,8 @@ def main() -> int:
     res = update_market_data()
     errors = res[res["error"] != ""]
     summary = (f"assets={len(res)} | rows added={int(res['rows_added'].sum()):,} | "
-               f"latest={res['last_date'].dropna().max()} | errors={len(errors)}")
+               f"latest={res['last_date'].dropna().max()} | "
+               f"restated={int(res['history_restated'].sum())} | errors={len(errors)}")
     print(summary)
     if not errors.empty:
         print(errors[["asset_id", "error"]].to_string(index=False))

@@ -13,28 +13,31 @@ import streamlit as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from dashboard.market_table import refresh_catalog
 from data_pipeline import markets
 from data_pipeline import market_charts as mc
 from data_pipeline import portfolio as pf
 from data_pipeline.market_monitor import PERIODS, change_kind, monitor_table
+from data_pipeline.stocks import STOCK_PREFIX
 
 st.set_page_config(page_title="Market Charts", layout="wide")
 
 TEMPLATE = "plotly_white"
 UP, DOWN = "#1a9850", "#d73027"
-CLASS_ORDER = ["Equity", "FX", "Rates", "Credit", "Commodity", "Others"]
+CLASS_ORDER = ["Equity", "Stocks", "FX", "Rates", "Credit", "Commodity", "Others"]
 RANGES = {"1M": 31, "3M": 92, "6M": 183, "YTD": None, "1Y": 366, "3Y": 3 * 366, "5Y": 5 * 366,
           "10Y": 10 * 366, "Max": None}
 DEFAULT_CORR = ["EQ_US_SPX", "EQ_US_NDX", "EQ_BR_IBOV", "EQ_EM_EEM", "FX_US_DXY", "FX_BR_USDBRL",
                 "FX_JP_USDJPY", "RT_US_2Y", "RT_US_10Y", "CR_US_HY", "CM_GOLD", "CM_BRENT", "CM_COPPER",
                 "OT_BTC", "OT_US_VIX"]
 
-ALL_IDS = [a.asset_id for a in sorted(markets.ASSETS, key=lambda a: (CLASS_ORDER.index(a.asset_class), a.subclass))]
+refresh_catalog()
+ALL_IDS = [a.asset_id for a in sorted(markets.ASSETS, key=lambda a: (CLASS_ORDER.index(a.display_class), a.subclass))]
 
 
 def _fmt_option(aid: str) -> str:
     a = markets.BY_ID[aid]
-    return f"{mc.label(aid)}  ·  {a.asset_class}"
+    return f"{mc.label(aid)}  ·  {a.display_class}"
 
 
 @st.cache_data(ttl=3600, show_spinner="Loading prices…")
@@ -240,7 +243,7 @@ with tab_spread:
 # ---------------------------------------------------------------------------
 GROUPS: dict[str, list[str]] = {}
 for _a in markets.ASSETS:
-    GROUPS.setdefault(f"{_a.asset_class} › {_a.subclass}", []).append(_a.asset_id)
+    GROUPS.setdefault(f"{_a.display_class} › {_a.subclass.removeprefix(STOCK_PREFIX)}", []).append(_a.asset_id)
 if "co_ids" not in st.session_state:
     st.session_state.co_ids = list(DEFAULT_CORR)
 

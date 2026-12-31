@@ -81,7 +81,7 @@ def monitor_table(long: pd.DataFrame, asof: pd.Timestamp | None = None) -> pd.Da
         ref = level.index[-1]
         last = level.iloc[-1]
 
-        row = {"asset_id": aid, "Asset": display_name(a), "Class": a.asset_class, "Subclass": a.subclass,
+        row = {"asset_id": aid, "Asset": display_name(a), "Class": a.display_class, "Subclass": a.subclass,
                "Country": a.country, "Region": a.region, "Last": last,
                "Market quote": g["close"].iloc[-1] if inv else np.nan, "kind": kind}
         daily = (np.log(series).diff() * 100) if kind == "pct" else series.diff() * (100 if kind == "bps" else 1)
